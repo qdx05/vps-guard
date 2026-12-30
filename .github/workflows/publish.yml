@@ -14,11 +14,11 @@ permissions:
   packages: write
 concurrency:
   group: vps-guard-main
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   publish:
     if: github.repository == 'qdx05/vps-guard' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       IMAGE: ghcr.io/qdx05/vps-guard
@@ -31,7 +31,7 @@ jobs:
           set -euo pipefail
           python3 -B -m unittest discover -s tests -v
           export VG_PASSWORD=demo VG_TOKEN=demo VG_DOMAIN=example.com VG_LOCAL=demo VG_QDX=demo VG_DEV=demo VG_HUB=https://example.com
-          for f in compose/*.yaml; do docker compose -f "$f" config --quiet; done
+          for f in compose/*.yaml compose.*.yaml; do docker compose -f "$f" config --quiet; done
       - name: Check the local image
         run: |
           docker build -t guard-check .
