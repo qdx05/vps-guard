@@ -5,12 +5,124 @@
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f2f5f6;color:#172b36;font:15px/1.55 system-ui,sans-serif}main{max-width:930px;margin:0 auto;padding:30px 23px 60px}header,nav,.flex{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between}header{font-weight:750;color:#117464;letter-spacing:1.5px;font-size:13px}header span{color:#607680;font-size:12px;letter-spacing:.3px}h1{font-size:clamp(26px,4.6vw,39px);letter-spacing:-1.4px;margin:24px 0 4px;line-height:1.22}h2{font-size:19px;margin:0}p{margin:5px 0;color:#47606e}code{font:14px/1.5 ui-monospace,monospace;background:#edf2f3;padding:2px 5px;border-radius:4px;overflow-wrap:anywhere}section,details{padding:22px;background:white;border:1px solid #dbe3e6;border-radius:16px;margin:14px 0}aside{background:#fff5de;color:#7e5118;padding:12px 15px;border-radius:10px;margin:14px 0;font-size:14px}aside b{color:#64400e}button,input,textarea{font:inherit;border:1px solid #c9d5d9;border-radius:9px;padding:10px 14px;color:inherit;max-width:100%}button{background:#fff;cursor:pointer;font-weight:650;font-size:14px}button:hover{border-color:#008879}button:focus-visible{outline:3px solid #38c5af}button.primary{background:#086b5a;color:white;border-color:#086b5a}nav{gap:8px;margin:22px 0 12px}nav button{flex:1;text-align:left;font-size:16px;padding:14px 16px;border-radius:13px}nav small{display:block;font-weight:400;color:#526972;margin-top:4px;font-size:13px}nav .on{background:#153744;color:#fff;border-color:#153744}nav .on small{color:#bfe6e1}hr{border:0;border-top:1px solid #e6ecee;margin:20px 0}.step{display:flex;align-items:start;gap:12px}.num{flex:none;text-align:center;font-weight:750;background:#e1f4ef;color:#086b5a;width:30px;height:30px;line-height:30px;border-radius:50%}.step>div{flex:1;min-width:0}.row{margin-top:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}.row p{font-size:13px}textarea{width:100%;margin:8px 0;height:160px;font:13px/1.5 monospace;overflow-wrap:anywhere}summary{cursor:pointer;font-weight:650}#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);padding:12px 18px;background:#153744;color:white;border-radius:12px;font-size:14px;text-align:center;width:max-content;max-width:90vw}details p{margin-top:10px}footer{font-size:13px;color:#5d7280}label{font-weight:650}#domain{width:260px}.note{font-size:13px}#fallback{background:white;color:#153744;position:fixed;inset:10% 5% auto;margin:auto;max-width:650px;padding:20px;border-radius:12px;border:1px solid #aec1c9;box-shadow:0 0 0 100vmax #09283899;z-index:2}
 @media(max-width:610px){main{padding:20px 12px}section,details{padding:15px}.step{gap:8px}nav button{padding:10px 6px;font-size:13px;text-align:center}nav small{font-size:11px}.row button{font-size:13px;padding:9px}.num{width:24px;height:24px;line-height:24px}h2{font-size:17px}header{font-size:12px}}
-textarea{font-size:16px;-webkit-user-select:text;user-select:text;-webkit-touch-callout:default;white-space:pre;overflow:auto}#fallback{max-height:85vh;overflow:auto;top:5%;padding:17px}#plain{height:32vh}#status{font-weight:650;color:#086b5a}#hint{font-size:14px}#plain::selection{color:#fff;background:#086b5a}#app[hidden],#offline[hidden]{display:none!important}</style>
+textarea{font-size:16px;-webkit-user-select:text;user-select:text;-webkit-touch-callout:default;white-space:pre;overflow:auto}#fallback{max-height:85vh;overflow:auto;top:5%;padding:17px}#plain{height:32vh}#status{font-weight:650;color:#086b5a}#hint{font-size:14px}#plain::selection{color:#fff;background:#086b5a}#app[hidden],#offline[hidden]{display:none!important}[hidden]{display:none!important}.preview textarea{height:clamp(230px,37vh,385px);background:#132e3a;color:#e3f5ee;border:0;font:14px/1.55 monospace}.preview h2{overflow-wrap:anywhere}.preview .row{margin-top:0}</style>
 <main>
 <header>◈ VPS GUARD <span>COOLIFY / GITHUB / 3 VPS</span></header>
 <h1>Cài trực tiếp từ GitHub</h1>
 <p>Tạo 3 ứng dụng trong Coolify từ cùng repo riêng tư. Coolify sẽ đóng gói ứng dụng trên từng máy. Trang này tạo khóa trong trình duyệt và không kết nối mạng.</p>
-<div id="offline"><aside>Tải tệp về và mở bằng Chrome hoặc Edge để tạo khóa. Đừng dùng bản xem trước trong chat.</aside></div><div id="app" hidden><p class="note">Khi bấm sao chép, bạn sẽ thấy nội dung được chọn. Nếu dán chưa được, nhấn giữ trong ô và chọn Sao chép hoặc tải tệp TXT.</p>
+<div id="offline"><h2>Nội dung ba file Compose</h2><aside>Tải tệp về và mở bằng Chrome hoặc Edge để tạo khóa. Bạn có thể xem và chọn nội dung YAML bên dưới dù trình xem trước không chạy JavaScript.</aside></div><div id="preview"><section class="preview" id="panel0">
+<h2>Oracle · compose.oracle.yaml</h2>
+<p class="note">47 dòng · Cần Dockerfile và mã nguồn trong repo. Trong Coolify, chỉ điền <code>/compose.oracle.yaml</code> vào Docker Compose Location.</p>
+<textarea aria-label="Nội dung compose.oracle.yaml" readonly spellcheck="false" id="source0">services:
+  hub:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: [&quot;no-new-privileges:true&quot;]
+    pids_limit: 64
+    mem_limit: 128m
+    cpus: 0.5
+    environment:
+      VG_PASSWORD: ${VG_PASSWORD}
+      VG_TOKEN: ${VG_TOKEN}
+      VG_LOCAL: ${VG_LOCAL}
+      VG_QDX: ${VG_QDX}
+      VG_DEV: ${VG_DEV}
+      VG_DOMAIN: ${VG_DOMAIN}
+    expose: [&quot;9187&quot;]
+    volumes:
+      - /data/security-monitor/push-lite/hub:/state
+
+  agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: [&quot;no-new-privileges:true&quot;]
+    pids_limit: 64
+    mem_limit: 96m
+    cpus: 0.25
+    environment:
+      VG_NODE: &quot;oracle-main&quot;
+      VG_KEY: ${VG_LOCAL}
+      VG_JOURNAL_GID: &quot;101&quot;
+      VG_HUB: &quot;http://hub:9187&quot;
+      VG_TRUST: ${VG_TRUST:-}
+    volumes:
+      - /data/security-monitor/push-lite/agent:/state
+      - /etc/machine-id:/machine:ro
+      - /etc/passwd:/host-passwd:ro
+      - /var/log:/logs:ro
+</textarea>
+<div class="row" id="actions0" hidden><button class="primary" id="copy0">Sao chép YAML</button><button id="download0">Tải compose.oracle.yaml</button></div>
+</section>
+<section class="preview" id="panel1">
+<h2>quynhdx · compose.quynhdx.yaml</h2>
+<p class="note">24 dòng · Cần Dockerfile và mã nguồn trong repo. Trong Coolify, chỉ điền <code>/compose.quynhdx.yaml</code> vào Docker Compose Location.</p>
+<textarea aria-label="Nội dung compose.quynhdx.yaml" readonly spellcheck="false" id="source1">services:
+  agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: [&quot;no-new-privileges:true&quot;]
+    pids_limit: 64
+    mem_limit: 96m
+    cpus: 0.25
+    environment:
+      VG_NODE: &quot;quynhdx&quot;
+      VG_KEY: ${VG_QDX}
+      VG_JOURNAL_GID: &quot;999&quot;
+      VG_HUB: &quot;${VG_HUB}&quot;
+      VG_TRUST: ${VG_TRUST:-}
+    volumes:
+      - /data/security-monitor/push-lite/agent:/state
+      - /etc/machine-id:/machine:ro
+      - /etc/passwd:/host-passwd:ro
+      - /var/log:/logs:ro
+</textarea>
+<div class="row" id="actions1" hidden><button class="primary" id="copy1">Sao chép YAML</button><button id="download1">Tải compose.quynhdx.yaml</button></div>
+</section>
+<section class="preview" id="panel2">
+<h2>dev-vm · compose.dev-vm.yaml</h2>
+<p class="note">24 dòng · Cần Dockerfile và mã nguồn trong repo. Trong Coolify, chỉ điền <code>/compose.dev-vm.yaml</code> vào Docker Compose Location.</p>
+<textarea aria-label="Nội dung compose.dev-vm.yaml" readonly spellcheck="false" id="source2">services:
+  agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: [&quot;no-new-privileges:true&quot;]
+    pids_limit: 64
+    mem_limit: 96m
+    cpus: 0.25
+    environment:
+      VG_NODE: &quot;dev-vm&quot;
+      VG_KEY: ${VG_DEV}
+      VG_JOURNAL_GID: &quot;999&quot;
+      VG_HUB: &quot;${VG_HUB}&quot;
+      VG_TRUST: ${VG_TRUST:-}
+    volumes:
+      - /data/security-monitor/push-lite/agent:/state
+      - /etc/machine-id:/machine:ro
+      - /etc/passwd:/host-passwd:ro
+      - /var/log:/logs:ro
+</textarea>
+<div class="row" id="actions2" hidden><button class="primary" id="copy2">Sao chép YAML</button><button id="download2">Tải compose.dev-vm.yaml</button></div>
+</section></div><div id="app" hidden><p class="note">Khi bấm sao chép, bạn sẽ thấy nội dung được chọn. Nếu dán chưa được, nhấn giữ trong ô và chọn Sao chép hoặc tải tệp TXT.</p>
 <section><div class="flex"><label for="domain">Tên miền Hub trên Oracle</label><input id="domain" value="guard.vmmo.tech" autocomplete="off" spellcheck="false"></div>
 <p class="note">Trỏ DNS tới IP public của Oracle trước khi triển khai. Chỉ nhập tên miền, không kèm https:// hay cổng.</p>
 <aside><b>Giữ trang này mở đến khi xong cả ba máy.</b> Mỗi lần tải lại sẽ tạo khóa mới. Lưu mật khẩu và khóa vào trình quản lý mật khẩu. Nếu trang đã đóng, dùng mục khôi phục bên dưới.</aside>
@@ -19,7 +131,7 @@ textarea{font-size:16px;-webkit-user-select:text;user-select:text;-webkit-touch-
 <section><div class="step"><span class="num">1</span><div><h2 id="title"></h2><p>Coolify → Projects → chọn dự án và môi trường → New Resource → Private Repository (GitHub App). Chọn đúng VPS rồi chọn <code>qdx05/vps-guard</code> và nhánh <code>main</code>. Nếu chưa kết nối ứng dụng GitHub của Coolify, tạo nguồn trong Sources và chỉ cấp quyền vào repo này.</p>
 <p>Chọn Docker Compose, giữ Base Directory là <code>/</code>. Điền Docker Compose Location theo đường dẫn bên dưới rồi Save. Kiểm tra Coolify đã tải đúng cấu hình.</p>
 <p><code id="location"></code></p>
-<div class="row"><button class="primary" id="compose">Sao chép đường dẫn</button><button id="show" hidden>Xem</button></div><textarea readonly hidden id="yaml" spellcheck="false"></textarea></div></div>
+<div class="row"><button class="primary" id="compose">Sao chép đường dẫn</button></div><div id="slot"></div></div></div>
 <hr><div class="step"><span class="num">2</span><div><h2>Điền biến môi trường lúc chạy</h2><p>Vào Environment Variables → Developer View của service vừa tạo. Chỉ bật Runtime cho các biến VG_*, tắt Build Variable nếu có. Dán bộ biến bên dưới thay cho các biến mẫu, giữ các biến hệ thống do Coolify quản lý.</p>
 <div class="row"><button class="primary" id="env">Sao chép biến môi trường</button><button id="view">Xem biến</button></div><textarea id="variables" readonly hidden spellcheck="false"></textarea>
 <p id="token">Tạo bot riêng bằng /newbot tại @BotFather. Trong Coolify, thay <code>THAY_TOKEN_TAI_DAY</code> ở <code>VG_TOKEN</code> bằng token thật rồi Save. Không nhập token vào trang này.</p></div></div>
@@ -69,8 +181,9 @@ function tryCopy(){
 }
 function copy(v){
  if(v===env()&&!/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(domain())){say('Kiểm tra tên miền');return}
- const isYaml=v===yam[idx];filename=names[idx]+'-Location.txt'
- $('what').textContent=isYaml?names[idx]+' · Đường dẫn':v===env()?names[idx]+' · Biến môi trường':v===backup()?'Khóa khôi phục':'Mật khẩu admin'
+ const source=v===$('source'+idx).value,isYaml=source||v===yam[idx];filename=source?yam[idx].slice(1):names[idx]+'-Location.txt'
+ $('txt').textContent=source?'Tải YAML':'Tải TXT'
+ $('what').textContent=source?yam[idx].slice(1):isYaml?names[idx]+' · Đường dẫn':v===env()?names[idx]+' · Biến môi trường':v===backup()?'Khóa khôi phục':'Mật khẩu admin'
  $('sensitive').hidden=isYaml;$('txt').hidden=!isYaml
  $('plain').value=v;$('fallback').hidden=false;tryCopy()
 }
@@ -79,19 +192,30 @@ $('txt').onclick=()=>{if($('txt').hidden)return;const link=document.createElemen
 document.addEventListener('keydown',e=>{if(e.key==='Escape')$('close').click()})
 function update(){
  $('route').textContent='https://'+domain()+':9187';$('address').textContent='https://'+domain()
- $('location').textContent=yam[idx];$('yaml').value=yam[idx];$('variables').value=env()
+ $('location').textContent=yam[idx];document.querySelectorAll('.preview').forEach((p,i)=>p.hidden=i!==idx);$('variables').value=env()
  $('title').textContent='Tạo service trên '+names[idx]
  $('token').hidden=$('mainstep').hidden=idx!==0;$('substep').hidden=idx===0
  $('check').textContent='Mở thêm phiên SSH hợp lệ tới '+names[idx]+'. Kiểm tra Telegram có đúng tên máy. Dashboard chỉ cập nhật khi bấm Làm mới. Giữ nguyên phiên SSH hiện tại.'
  $('next').hidden=idx===2;$('next').textContent='Tiếp tục đến '+(names[idx+1]||'')+' →'
  document.querySelectorAll('nav button').forEach((b,i)=>b.classList.toggle('on',i===idx))
 }
-function select(i){idx=i;$('variables').hidden=$('yaml').hidden=true;update()}
+function select(i){idx=i;$('variables').hidden=true;update()}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>select(+b.dataset.i))
-$('domain').oninput=update;$('compose').onclick=()=>copy(yam[idx]);$('env').onclick=()=>copy(env());$('view').onclick=()=>$('variables').hidden=!$('variables').hidden;$('show').onclick=()=>$('yaml').hidden=!$('yaml').hidden
+$('domain').oninput=update;$('compose').onclick=()=>copy(yam[idx]);$('env').onclick=()=>copy(env());$('view').onclick=()=>$('variables').hidden=!$('variables').hidden
 $('close').onclick=()=>{attempt++;$('plain').value='';$('fallback').hidden=true}
 $('copyPass').onclick=()=>copy(secrets.VG_PASSWORD);$('backup').onclick=()=>copy(backup())
 $('next').onclick=()=>{select(idx+1);document.querySelector('nav').scrollIntoView()}
 $('restore').onclick=()=>{let input=$('restoreText').value.trim().split(/\r?\n/),o=Object.fromEntries(input.map(s=>s.trim().split('=')));if(input.length!==4||fields.some(k=>!/^[a-f0-9]{64}$/.test(o[k]))||new Set(Object.values(o)).size!==4)return say('Cần đúng 4 khóa từ cùng một bộ');secrets=o;$('restoreText').value='';update();say('Đã khôi phục')}
+$('slot').append($('preview'))
+yam.forEach((file,i)=>{
+ $('actions'+i).hidden=false
+ $('copy'+i).onclick=()=>copy($('source'+i).value)
+ $('download'+i).onclick=()=>{
+ const link=document.createElement('a')
+ link.download=file.slice(1)
+ link.href=URL.createObjectURL(new Blob([$('source'+i).value],{type:'text/yaml;charset=utf-8'}))
+ document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),5000)
+ }
+})
 update();$('offline').hidden=true;$('app').hidden=false
 </script></html>
