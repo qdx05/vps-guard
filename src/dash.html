@@ -1,0 +1,31 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VPS Guard</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1150px;background:#0d1821;color:#eef5fb;padding:4vw;font:15px system-ui}header,nav,aside{display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between}strong{color:#5de8bd;letter-spacing:2px}span,small,p{color:#a8bfce}h1{font-size:28px;letter-spacing:-1px}h2{font-size:18px}button,select,input,a{font:inherit;padding:10px;border-radius:8px;background:#1b3140;color:white;border:1px solid #324859;cursor:pointer}button:first-child,a{background:#77ebc7;color:#092323;font-weight:650;text-decoration:none}section,article{background:#132532;border:1px solid #2c414f;padding:16px;border-radius:12px;margin:16px 0}aside{justify-content:flex-start}#cards{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}article{margin:0}b{display:block;font-size:25px;margin-top:5px}table{border-collapse:collapse;white-space:nowrap;text-align:left;width:100%;font-size:14px}th,td{border-bottom:1px solid #304450;padding:12px 14px}td:nth-child(3){color:#77ebc7}td:last-child{white-space:normal;min-width:200px;overflow-wrap:anywhere}.scroll{overflow:auto}#note{color:#ffcc88}#nodes{font-size:13px}#nodes span{padding:7px;background:#142734;border-radius:7px}button:disabled{opacity:.6}@media(max-width:700px){#cards{grid-template-columns:1fr 1fr}article{padding:10px}h1{margin-bottom:4px}}
+#bars{display:flex;align-items:end;gap:5px;height:76px;margin:8px 0}#bars i{flex:1;min-height:3px;border-radius:4px 4px 0 0;background:#66dabe}</style>
+<header><strong>◈ VPS GUARD</strong><small id="clock"></small></header>
+<nav><h1>Cảnh báo bảo mật</h1><aside><button id="refresh">Làm mới</button><select id="host"><option value="">Cả 3 VPS</option><option>oracle-main</option><option>quynhdx</option><option>dev-vm</option></select><select id="period"><option value="24">24 giờ</option><option value="168">7 ngày</option><option value="720">30 ngày</option></select></aside></nav>
+<section><header><h2 id="bot">Telegram</h2><aside><button id="connect">Kết nối Telegram</button><button id="test">Gửi tin thử</button></aside></header><div id="note"></div><div id="pair"></div></section>
+<div id="cards"></div><section><header><h2>Nghi dò SSH</h2><small id="peak"></small></header><div id="bars"></div><header><small id="ago"></small><small>Hiện tại</small></header></section><h2>Cảnh báo gần nhất trên từng máy</h2><aside id="nodes"></aside>
+<section><header><h2>Nhật ký</h2><input type="search" id="q" placeholder="Lọc IP, máy, sự kiện"></header><div class="scroll"><table><thead><tr><th>Giờ VN</th><th>Máy</th><th>Sự kiện</th><th>IP</th><th>Chi tiết</th></tr></thead><tbody id="rows"></tbody></table></div><p id="empty"></p><small>Lọc trong 200 sự kiện mới nhất của kỳ đã chọn.</small></section>
+<small>Chỉ cập nhật khi bạn yêu cầu. Không có cảnh báo chưa đủ để kết luận VPS đang hoạt động.</small>
+<script>
+const $=id=>document.getElementById(id)
+function add(el,tag,txt){let t=document.createElement(tag);t.textContent=txt;el.append(t);return t}
+let data=[]
+async function api(p,post=false){let r=await fetch(p,post?{method:'POST',headers:{'X-Guard':'1'}}:{}),d=await r.json();if(!r.ok)throw Error(d.error||'Không tải được');return d}
+function draw(){$('rows').replaceChildren();for(let r of data)if(r.join(' ').toLowerCase().includes($('q').value.toLowerCase())){let tr=add($('rows'),'tr','');for(let x of r)add(tr,'td',x||'—')}$('empty').textContent=$('rows').children.length?'':'Chưa có cảnh báo phù hợp'}
+async function load(){try{let d=await api('/api?h='+$('period').value+'&node='+$('host').value);data=d.items;draw()
+$('clock').textContent='Đã tải lúc '+new Date().toLocaleTimeString('vi-VN')
+$('bot').textContent=d.chat?'Telegram đã kết nối':'Telegram chưa kết nối';$('connect').textContent=d.chat?'Ghép lại bot':'Kết nối Telegram';$('test').disabled=!d.chat
+if(d.chat)$('pair').replaceChildren()
+$('cards').replaceChildren();for(let [n,v] of Object.entries(d.stats)){let a=add($('cards'),'article','');add(a,'span',n);add(a,'b',v)}
+let max=Math.max(...d.bins),hours=+$('period').value;$('bars').replaceChildren()
+d.bins.forEach((v,i)=>{let bar=add($('bars'),'i','');bar.style.height=(v*100/(max||1))+'%';bar.style.opacity=v?'1':'.24';bar.title=v+' cảnh báo • '+(24-i)*hours/24+'–'+(23-i)*hours/24+' giờ trước'})
+$('peak').textContent='Cao nhất '+max+' cảnh báo / '+hours/24+'h';$('ago').textContent=hours+' giờ trước'
+$('nodes').replaceChildren();for(let [n,v] of Object.entries(d.nodes))add($('nodes'),'span',n+' · '+v)
+}catch(e){$('note').textContent=e.message}}
+$('connect').onclick=async()=>{if(!confirm('Đăng ký webhook cho bot riêng của bạn? Thao tác này thay webhook hiện tại của bot.'))return
+try{let d=await api('/pair',true);$('pair').replaceChildren();$('note').textContent='';add($('pair'),'p','Mở liên kết riêng trong 5 phút, bấm Start trong Telegram rồi quay lại bấm Làm mới. Không chuyển liên kết cho người khác.');let a=add($('pair'),'a','Mở Telegram ↗');a.href=d.url;a.target='_blank';a.rel='noopener noreferrer'}catch(e){$('note').textContent=e.message}}
+$('test').onclick=async()=>{try{await api('/test',true);$('note').textContent='Đã gửi.'}catch(e){$('note').textContent=e.message}}
+$('host').onchange=$('period').onchange=$('refresh').onclick=load;$('q').oninput=draw;load()
+</script></html>

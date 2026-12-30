@@ -1,0 +1,43 @@
+services:
+  hub:
+    image: ghcr.io/qdx05/vps-guard:main
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 128m
+    cpus: 0.5
+    environment:
+      VG_PASSWORD: ${VG_PASSWORD}
+      VG_TOKEN: ${VG_TOKEN}
+      VG_LOCAL: ${VG_LOCAL}
+      VG_QDX: ${VG_QDX}
+      VG_DEV: ${VG_DEV}
+      VG_DOMAIN: ${VG_DOMAIN}
+    expose: ["9187"]
+    volumes:
+      - /data/security-monitor/push-lite/hub:/state
+
+  agent:
+    image: ghcr.io/qdx05/vps-guard:main
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 96m
+    cpus: 0.25
+    environment:
+      VG_NODE: "oracle-main"
+      VG_KEY: ${VG_LOCAL}
+      VG_JOURNAL_GID: "101"
+      VG_HUB: "http://hub:9187"
+      VG_TRUST: ${VG_TRUST:-}
+    volumes:
+      - /data/security-monitor/push-lite/agent:/state
+      - /etc/machine-id:/machine:ro
+      - /etc/passwd:/host-passwd:ro
+      - /var/log:/logs:ro

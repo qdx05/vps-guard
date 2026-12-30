@@ -1,0 +1,6 @@
+*
+!src/
+!src/*.py
+!src/dash.html
+src/**/__pycache__
+**/*.pyc
