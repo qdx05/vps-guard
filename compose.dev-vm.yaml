@@ -1,0 +1,24 @@
+services:
+  agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 96m
+    cpus: 0.25
+    environment:
+      VG_NODE: "dev-vm"
+      VG_KEY: ${VG_DEV}
+      VG_JOURNAL_GID: "999"
+      VG_HUB: "${VG_HUB}"
+      VG_TRUST: ${VG_TRUST:-}
+    volumes:
+      - /data/security-monitor/push-lite/agent:/state
+      - /etc/machine-id:/machine:ro
+      - /etc/passwd:/host-passwd:ro
+      - /var/log:/logs:ro
