@@ -7,8 +7,8 @@ import location
 
 class TestLocation(unittest.TestCase):
     def setUp(self):
-        location.region.cache_clear()
-        self.addCleanup(location.region.cache_clear)
+        location.lookup.cache_clear()
+        self.addCleanup(location.lookup.cache_clear)
 
     def test_local_and_special(self):
         with patch.object(location, "reader") as read:

@@ -89,6 +89,7 @@ def tg(method, body):
 def private_login(ip, info):
     try:
         addr = ipaddress.ip_address(ip)
+        addr = getattr(addr, "ipv4_mapped", None) or addr
         ip = str(
             ipaddress.ip_network((addr, 24 if addr.version == 4 else 48), strict=False)
         )
@@ -114,9 +115,30 @@ def deliver(msg):
     )
 
 
-def note(s):
-    if get("chat"):
-        queue(dict(chat=get("chat"), text=s))
+def note(s, noise=False):
+    chat = get("chat")
+    if chat:
+        queue(dict(chat=chat, text=s, noise=noise))
+
+
+def new_country(node, ip, timestamp):
+    cc = location.lookup(ip)[1]
+    if not cc:
+        return False
+    db = common.db
+    cutoff = int(time.time()) - 30 * 86400
+    known = dict(db.execute("select cc,last from login_country where n=? and last>?", (node, cutoff)))
+    db.execute("insert into login_country values(?,?,?) on conflict(n,cc) do update "
+               "set last=max(excluded.last,login_country.last)", (node, cc, timestamp))
+    return bool(known) and cc not in known and timestamp >= max(known.values())
+
+
+def remember_version(node, headers):
+    match = re.match(r"VPS-Guard-Agent/(\d{1,3}\.\d{1,3}(?:\.\d{1,3})?)(?: |$)",
+                     headers.get("User-Agent", ""))
+    if match:
+        common.db.execute("insert into versions values(?,?) on conflict(n) do update "
+                          "set v=excluded.v where v<>excluded.v", (node, match[1]))
 
 
 def save(e):
@@ -134,19 +156,21 @@ def save(e):
         (e["n"] + e["id"], e["t"], e["n"], kind, e["ip"], e["info"]),
     )
     if r.rowcount:
-        if kind == "trusted" or e["n"] + ":" + kind in json.loads(get("muted", "[]")):
+        if not get("chat") or kind == "trusted" or e["n"] + ":" + kind in json.loads(get("muted", "[]")):
             return 200
+        fresh = kind == "login" and new_country(e["n"], e["ip"], e["t"])
         print("Alert", e["n"], e["k"], flush=True)
         note(
             "🛡 "
             + e["n"]
             + " · "
             + LABEL[e["k"]]
+            + (" · ⚠️ Quốc gia mới trong 30 ngày" if fresh else "")
             + "\n"
             + message_source(kind, e["ip"], e["info"])
             + "\n"
             + stamp(e["t"])
-            + " VN"
+            + " VN", noise=kind in ("scan", "ban")
         )
     return 200
 
@@ -170,6 +194,54 @@ def totals(sql, args):
     }
 
 
+def filters(sql, params, kind, search, status):
+    args = list(params)
+    if kind:
+        sql += " and k=?"
+        args.append(kind)
+    if search:
+        sql += " and (instr(ip,?) or instr(lower(info),lower(?)) or instr(n,lower(?)))"
+        args.extend([search] * 3)
+    if status in ("open", "done"):
+        sql += " and id " + ("not " if status == "open" else "") + "in (select id from reviewed)"
+    return sql, args
+
+
+def geography(data, n, h, kind, search, page, status, export, country):
+    """Explicit analysis runs on a separate read connection, outside the ingest lock."""
+    from contextlib import closing
+    from collections import Counter
+    if country and not re.fullmatch("[A-Z]{2}", country):
+        raise ValueError()
+    sql = " from alerts where t>? and t<=?"
+    args = [data["end"] - h * 3600, data["end"]]
+    if n:
+        sql += " and n=?"
+        args.append(n)
+    sql, args = filters(sql, args, kind, search, status)
+    with closing(sqlite3.connect("file:alerts.sqlite?mode=ro", uri=True)) as db:
+        db.execute("pragma temp_store=memory")
+        db.execute("begin")
+        counts = Counter()
+        if country:
+            db.execute("create temp table selected(ip text primary key) without rowid")
+        for ip, hits in db.execute("select ip,count(*)" + sql + " and ip<>'' group by ip", args):
+            code = location.lookup(ip)[1]
+            if code:
+                counts[code] += hits
+                if code == country:
+                    db.execute("insert into selected values(?)", (ip,))
+        data["countries"] = [[c, location.country_name(c), count] for c,count in counts.most_common()]
+        if not country:
+            return
+        size = 1000 if export else 25
+        rows = db.execute("select t,n,k,ip,info,id,id in (select id from reviewed)" + sql
+                          + " and ip in (select ip from selected) order by t desc,rowid desc limit ? offset ?",
+                          [*args,size+1,page*size]).fetchall()
+        data.update(ids=[r[5] for r in rows[:size]], reviewed=[bool(r[6]) for r in rows[:size]],
+                    items=[r[:5] for r in rows[:size]], more=len(rows)>size)
+
+
 def snapshot(
     n="", h=24, kind="", search="", page=0, until=None, status="", export=False
 ):
@@ -187,18 +259,7 @@ def snapshot(
         [end, h * 150, *args],
     ):
         bins[23 - i] = total
-    if kind:
-        sql += " and k=?"
-        args.append(kind)
-    if search:
-        sql += " and (instr(ip,?) or instr(lower(info),lower(?)) or instr(n,lower(?)))"
-        args.extend([search] * 3)
-    if status in ("open", "done"):
-        sql += (
-            " and id "
-            + ("not " if status == "open" else "")
-            + "in (select id from reviewed)"
-        )
+    sql, args = filters(sql, args, kind, search, status)
     size = 1000 if export else 25
     rows = common.db.execute(
         "select t,n,k,ip,info,id,id in (select id from reviewed)"
@@ -458,6 +519,7 @@ class Web(http.server.BaseHTTPRequestHandler):
                     with lock, common.db:
                         if fleet.authenticate(auth, keys) != n:
                             raise PermissionError()
+                        remember_version(n, self.headers)
                         for event in events:
                             if save(event) != 200:
                                 raise ValueError("batch rejected")
@@ -466,6 +528,8 @@ class Web(http.server.BaseHTTPRequestHandler):
                     if fleet.authenticate(auth, keys) != n:
                         raise PermissionError()
                     code = save(e)
+                    if code == 200:
+                        remember_version(n, self.headers)
                 return self.reply(b"OK", code)
             if postmethod and p == "/telegram":
                 with lock:
@@ -541,6 +605,8 @@ class Web(http.server.BaseHTTPRequestHandler):
                         raise PermissionError()
                     if data["action"] == "fleet":
                         result = fleet.summary(last_seen(), data.get("apps", True))
+                        result["versions"] = dict(common.db.execute("select n,v from versions"))
+                        result["hubVersion"] = common.VERSION
                     elif data["action"] in fleet.ACTIONS:
                         result = fleet.change(data, sid, PASSWORD, keys, note)
                     elif data["action"] == "revokePasskey":
@@ -579,6 +645,10 @@ class Web(http.server.BaseHTTPRequestHandler):
                         q.get("status", [""])[0],
                         q.get("export", [""])[0] == "1",
                     )
+                if q.get("geo", [""])[0] == "1":
+                    geography(d, n, h if h in (24,168,720) else 24, kind, search, page,
+                              q.get("status", [""])[0], q.get("export", [""])[0] == "1",
+                              q.get("country", [""])[0])
                 # Resolve only the returned page, outside the SQLite critical section.
                 d["regions"] = {ip: location.region(ip) for ip in {r[3] for r in d["items"]} if ip}
                 return self.reply(d)

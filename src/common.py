@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 import urllib.request as req
 from datetime import datetime, timedelta, timezone
 
-VERSION = "3.1.0"
+VERSION = "3.2.0"
 BATCH_LIMIT = 32
 MAX_BODY = 32768
 env = os.environ
@@ -51,6 +51,8 @@ def init():
     CREATE INDEX IF NOT EXISTS by_node ON alerts(n,t);
     CREATE INDEX IF NOT EXISTS by_kind ON alerts(k,t);
     CREATE INDEX IF NOT EXISTS node_kind_time ON alerts(n,k,t);
+    CREATE TABLE IF NOT EXISTS login_country(n TEXT,cc TEXT,last INTEGER,PRIMARY KEY(n,cc));
+    CREATE TABLE IF NOT EXISTS versions(n TEXT PRIMARY KEY,v TEXT);
     CREATE TABLE IF NOT EXISTS agents(name TEXT PRIMARY KEY,description TEXT,hash TEXT UNIQUE);
     CREATE TABLE IF NOT EXISTS hook_seen(ref TEXT PRIMARY KEY,hash TEXT,t INTEGER);
     CREATE INDEX IF NOT EXISTS hook_time ON hook_seen(t);
@@ -203,9 +205,36 @@ def pending_batch(first):
     return items
 
 
+def grouped_messages(item):
+    # Only already pending scan/ban notices for the same chat. Never delay a login.
+    items = [item]
+    first = item[1]
+    if not first.get("noise"):
+        return items
+    length = len(first["text"])
+    with lock:
+        rows = db.execute("select id,body from queue where id>? order by id limit 9",
+                          (item[0],)).fetchall()
+    for ident, body in rows:
+        try:
+            msg = json.loads(body)
+            if not msg.get("noise") or msg["chat"] != first["chat"]:
+                break
+            length += len(msg["text"]) + 2
+            if length > 3500:
+                break
+        except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
+            break
+        items.append((ident, msg))
+    return items
+
+
 def flush_item(item, deliver, batch=None):
     items = pending_batch(item) if batch else [item]
-    if len(items) == 1:
+    if not NODE and not batch and item[1].get("noise"):
+        items = grouped_messages(item)
+        deliver(dict(chat=item[1]["chat"], text="\n\n".join(m["text"] for _, m in items)))
+    elif len(items) == 1:
         deliver(item[1])
     else:
         try:

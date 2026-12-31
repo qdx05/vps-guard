@@ -52,6 +52,9 @@ def check(command):
         if command == "queue":
             return 0
         ok = agent_check() if common.NODE else hub_check()
+        if not common.NODE:
+            import location
+            ok = location.doctor() and ok
         print("Doctor", "OK" if ok else "FAILED", "(review quarantine)" if held else "")
         return 0 if ok else 1
     except Exception as exc:

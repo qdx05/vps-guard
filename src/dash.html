@@ -661,6 +661,12 @@
         nav button {width:100%}
         .fleetBlock .row {align-items:flex-start}
       }
+      #geoPanel {border-block:1px solid var(--line);margin-top:14px;padding:12px 0}
+      #geoPanel summary {cursor:pointer;color:var(--mint);font-weight:600}
+      #geoPanel .flex {flex-wrap:wrap;margin-top:10px}
+      #geoPanel p {color:var(--muted);margin-top:8px}
+      #country {max-width:100%}
+      #topCountries button {white-space:normal;overflow-wrap:anywhere}
     </style>
   </head>
   <body>
@@ -754,6 +760,13 @@
             <h2>Nhật ký bảo mật</h2>
             <button id="csv">Xuất CSV</button>
           </div>
+          <details id="geoPanel">
+            <summary>Quốc gia truy cập</summary>
+            <p>Thống kê theo bộ lọc nhật ký, chỉ tính sự kiện xác định được quốc gia. Chọn “Nghi dò SSH” để xem nguồn quét.</p>
+            <div class="flex"><select id="country" aria-label="Lọc quốc gia"><option value="">Mọi quốc gia</option></select>
+            <small id="geoCount" role="status"></small></div>
+            <div id="topCountries" class="flex"></div>
+          </details>
           <form id="filters" class="flex">
             <input
               type="search"
@@ -1011,6 +1024,10 @@
         $("host").options.length = 1;
         countApps(0);
         $("filters").reset();
+        $("geoPanel").open=false;
+        $("topCountries").replaceChildren();
+        $("country").options.length=1;
+        $("geoCount").textContent="";
         $("pwd").focus();
         model = null;
       }
@@ -1304,7 +1321,7 @@
             show("Cấu hình · "+name);
             add(box,"p","Khóa chỉ hiện lần này. Lưu trong Environment Variables của Agent trên Coolify.");
             if (fresh) {
-              const compose="services:\n  agent:\n    image: ghcr.io/qdx05/vps-guard:main\n    restart: unless-stopped\n    read_only: true\n    cap_drop: [ALL]\n    cap_add: [CHOWN, SETUID, SETGID]\n    security_opt: [\"no-new-privileges:true\"]\n    pids_limit: 64\n    mem_limit: 96m\n    cpus: 0.25\n    environment:\n      VG_LIMITS: \"${VG_LIMITS:-}\"\n      VG_NODE: \"dev-vm\"\n      VG_KEY: ${VG_KEY}\n      VG_JOURNAL_GID: \"999\"\n      VG_HUB: \"${VG_HUB}\"\n      VG_TRUST: ${VG_TRUST:-}\n      VG_SCAN_LIMIT: \"${VG_SCAN_LIMIT:-5}\"\n      VG_SCAN_HOURS: \"${VG_SCAN_HOURS:-6}\"\n    volumes:\n      - /data/security-monitor/push-lite/agent:/state\n      - /etc/machine-id:/machine:ro\n      - /etc/passwd:/host-passwd:ro\n      - /var/log:/logs:ro\n";
+              const compose="services:\n  agent:\n    image: ghcr.io/qdx05/vps-guard:agent\n    restart: unless-stopped\n    read_only: true\n    cap_drop: [ALL]\n    cap_add: [CHOWN, SETUID, SETGID]\n    security_opt: [\"no-new-privileges:true\"]\n    pids_limit: 64\n    mem_limit: 96m\n    cpus: 0.25\n    environment:\n      VG_LIMITS: \"${VG_LIMITS:-}\"\n      VG_NODE: \"dev-vm\"\n      VG_KEY: ${VG_KEY}\n      VG_JOURNAL_GID: \"999\"\n      VG_HUB: \"${VG_HUB}\"\n      VG_TRUST: ${VG_TRUST:-}\n      VG_SCAN_LIMIT: \"${VG_SCAN_LIMIT:-5}\"\n      VG_SCAN_HOURS: \"${VG_SCAN_HOURS:-6}\"\n    volumes:\n      - /data/security-monitor/push-lite/agent:/state\n      - /etc/machine-id:/machine:ro\n      - /etc/passwd:/host-passwd:ro\n      - /var/log:/logs:ro\n";
               copyField("Compose",compose.replace("dev-vm",name).replace('"999"','"'+gid+'"'),7);
             }
             const variable = new Map([["oracle-main","VG_LOCAL"],["quynhdx","VG_QDX"],["dev-vm","VG_DEV"]]).get(name) || "VG_KEY";
@@ -1331,10 +1348,11 @@
           countApps(d.openApps);
           $("scope").textContent="Theo sự kiện · Cập nhật "+fmt(Date.now()/1000,true)+" (VN)";
           if (view==="fleet") {
+            $("scope").textContent="Hub "+d.hubVersion+" · "+$("scope").textContent;
             const [list,tools]=block(root,d.hosts.filter(r=>r[3]).length+" VPS được phép gửi");
             button(tools,"Làm mới",fleetView);
             button(tools,"Thêm VPS",()=>provision("addNode"),"primary");
-            add(list,"p","Mốc thời gian là sự kiện gần nhất. Agent không gửi heartbeat.");
+            add(list,"p","Phiên bản Agent ghi nhận khi có sự kiện. Mốc thời gian là sự kiện gần nhất, không phải trạng thái online.");
             const filter=field(list,"Tìm máy");
             filter.type="search";
             filter.oninput=()=>list.querySelectorAll(".line").forEach(x=>x.hidden=!x.dataset.query.includes(filter.value.toLowerCase()));
@@ -1344,6 +1362,7 @@
               const info=add(row,"div");
               add(info,"b",node+(on?"":" · Đã thu hồi"));
               add(info,"small",(desc?desc+" · ":"")+fmt(t));
+              add(info,"small",d.versions?.[node]?"Agent "+d.versions[node]:"Chưa nhận phiên bản");
               const tools=add(row,"div","","flex");
               button(tools,"Nhật ký",()=>{$("host").value=node; navigate("log");});
               button(tools,on?"Đổi khóa":"Cấp lại",()=>provision("rotateNode",node));
@@ -1389,7 +1408,30 @@
           }
         } catch(e) {issue(e);}
       }
+      function renderCountries(rows) {
+        const dropdown=$("country"), choice=dropdown.value, top=$("topCountries");
+        top.replaceChildren();
+        dropdown.options.length=1;
+        let count=0;
+        for (const [code,name,hits] of rows) {
+          add(dropdown,"option",name+" ("+hits+")").value=code;
+          if (top.children.length<5)
+            button(top,name+" · "+hits,()=>{dropdown.value=code;load();});
+          count+=hits;
+        }
+        if (choice && !rows.some(([code])=>code===choice)) add(dropdown,"option",choice+" (0)").value=choice;
+        dropdown.value=choice;
+        $("geoCount").textContent=count+" sự kiện · "+rows.length+" quốc gia";
+      }
+      $("geoPanel").ontoggle=()=>{
+        if ($("app").hidden || $("log").hidden) return;
+        if (!$("geoPanel").open) $("country").value="";
+        else $("geoCount").textContent="Đang thống kê…";
+        load();
+      };
+      $("country").onchange=()=>load();
       function render(d) {
+        if(d.countries) renderCountries(d.countries);
         countApps(d.openApps);
         hosts(Object.keys(d.nodes));
         const h = +$("period").value,
@@ -1494,6 +1536,8 @@
         return new URLSearchParams({
           h: $("period").value,
           node: $("host").value,
+          geo: $("geoPanel").open ? 1 : 0,
+          country: $("geoPanel").open ? $("country").value : "",
           q: query,
           kind: $("kind").value,
           status: $("status").value,
@@ -1523,6 +1567,7 @@
         load();
       };
       $("reset").onclick = () => {
+        $("country").value="";
         query = $("q").value = $("kind").value = $("status").value = "";
         load();
       };
@@ -1533,6 +1578,7 @@
         };
       $("refresh").onclick = () => load();
       $("findLogin").onclick = () => {
+        $("country").value="";
         query = $("q").value = $("status").value = "";
         $("kind").value = "login";
         $("host").value = "";

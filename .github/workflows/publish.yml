@@ -6,6 +6,9 @@ on:
       - 'src/**'
       - 'tests/**'
       - 'Dockerfile'
+      - 'requirements.txt'
+      - 'compose/**'
+      - 'compose.*.yaml'
       - '.dockerignore'
       - '.github/workflows/publish.yml'
   workflow_dispatch:
@@ -34,7 +37,10 @@ jobs:
           for f in compose/*.yaml compose.*.yaml; do docker compose -f "$f" config --quiet; done
       - name: Check the local image
         run: |
+          docker build --target agent -t agent-check .
+          docker run --rm --network none -e VG_NODE=test -e VG_KEY=0123456789012345678901234567890123 -e VG_HUB=https://test.invalid --entrypoint python3 agent-check -B -c "import sys,os; sys.path.insert(0,'/opt/guard'); import agent,checks,diagnostics; assert not os.path.exists('/opt/guard/geo'); agent.c.CDLL('libsystemd.so.0')"
           docker build -t guard-check .
+          docker run --rm --network none --entrypoint python3 guard-check -B -c "import sys; sys.path.insert(0,'/opt/guard'); import location; assert location.doctor()"
           docker run --rm --network none --entrypoint python3 guard-check -B -c "import ctypes,sqlite3,ssl; ctypes.CDLL('libsystemd.so.0')"
       - name: Push both architectures
         env:
@@ -44,9 +50,16 @@ jobs:
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
           docker buildx create --name guard --driver docker-container --use
-          docker buildx build --platform linux/amd64,linux/arm64 \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --tag "$IMAGE:sha-$GITHUB_SHA" --tag "$IMAGE:main" --push .
-          docker buildx imagetools inspect "$IMAGE:sha-$GITHUB_SHA" --raw > "$RUNNER_TEMP/guard.json"
-          jq -e '([.manifests[].platform|select(.os=="linux")|.architecture]|unique)==["amd64","arm64"]' "$RUNNER_TEMP/guard.json"
+          for variant in agent main; do
+            target=agent
+            pinned=agent-sha-$GITHUB_SHA
+            if [ "$variant" = main ]; then target=hub; pinned=sha-$GITHUB_SHA; fi
+            docker buildx build --target "$target" --platform linux/amd64,linux/arm64 \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --tag "$IMAGE:$pinned" --push .
+            docker buildx imagetools inspect "$IMAGE:$pinned" --raw > "$RUNNER_TEMP/guard.json"
+            jq -e '([.manifests[].platform|select(.os=="linux")|.architecture]|unique)==["amd64","arm64"]' "$RUNNER_TEMP/guard.json"
+          done
+          docker buildx imagetools create -t "$IMAGE:agent" "$IMAGE:agent-sha-$GITHUB_SHA"
+          docker buildx imagetools create -t "$IMAGE:main" "$IMAGE:sha-$GITHUB_SHA"
           echo "Image: $IMAGE:sha-$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

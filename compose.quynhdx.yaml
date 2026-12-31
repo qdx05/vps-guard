@@ -1,6 +1,7 @@
 services:
   agent:
     build:
+      target: agent
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped

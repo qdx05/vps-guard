@@ -22,7 +22,7 @@ services:
       - /data/security-monitor/push-lite/hub:/state
 
   agent:
-    image: ghcr.io/qdx05/vps-guard:main
+    image: ghcr.io/qdx05/vps-guard:agent
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
