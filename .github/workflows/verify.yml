@@ -6,7 +6,11 @@ permissions:
   contents: read
 jobs:
   verify:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -26,3 +30,9 @@ jobs:
           set -euo pipefail
           export VG_PASSWORD=demo VG_TOKEN=demo VG_DOMAIN=example.com VG_LOCAL=demo VG_QDX=demo VG_DEV=demo VG_HUB=https://example.com
           for f in compose/*.yaml compose.*.yaml; do docker compose -f "$f" config --quiet; done
+
+      - name: Check mounted source on the pinned Python runtime
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/guard/bin/activate"
+          bash tools/check_runtime.sh
