@@ -1,6 +1,14 @@
-# VPS Guard 3.0.1
+# VPS Guard 3.1.0
 
 Hub và Agent dùng chung image GHCR. Mặc định chỉ gửi sự kiện, không có heartbeat, không truy vấn Coolify định kỳ và không gắn Docker socket. Dashboard chỉ cập nhật khi mở hoặc thao tác. Có giao diện sáng và tối. Trên iPhone dùng Safari → Chia sẻ → Thêm vào Màn hình chính. Trang cần có mạng, không lưu bản sao ngoại tuyến của dữ liệu quản trị.
+
+## Khu vực IP
+
+Chỉ cần nâng Hub. Không cần thêm khóa API, biến môi trường hay volume. Hub tra cứu IPv4 và IPv6 cục bộ khi xem nhật ký, chi tiết, CSV và tạo tin Telegram (bao gồm /ssh, /attack, /banned). Nhật ký cũ có thể xem ngay. Tin đã gửi hoặc đã xếp hàng giữ nguyên. IP đăng nhập trên Telegram vẫn được che theo dải mạng. Không gửi truy vấn GeoIP ra ngoài.
+
+Dữ liệu [DB-IP City Lite](https://db-ip.com/) theo [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), chuyển sang MMDB bởi [ip-location-db](https://github.com/sapics/ip-location-db), bản 2026-06 đóng gói trong image. Vị trí ước tính có thể là điểm ra VPN, proxy hoặc trung tâm dữ liệu. IP nội bộ chỉ có nhãn mạng. Không dùng vị trí để quyết định tin cậy SSH.
+
+Image dùng chung có thêm khoảng 62 MiB nén, 129 MiB trên đĩa. Chỉ Hub mở cơ sở dữ liệu theo nhu cầu, dùng ánh xạ bộ nhớ và bộ đệm tối đa 2.048 IP. Không tự tải thêm dữ liệu. Khi cập nhật dữ liệu, thay phiên bản gói và SHA256 trong Dockerfile, kiểm thử và build lại.
 
 ## Bản 3.0.1
 
@@ -54,7 +62,7 @@ Nâng Hub Oracle trước, sau đó kéo cùng phiên bản cho các Agent. Gi�
 - GET hoặc HEAD /health trả HTTP 200 khi Hub phản hồi. GET hoặc HEAD /ready kiểm tra thêm khả năng đọc bảng queue và alerts của SQLite. HTTP 503 khi không đọc được hoặc không lấy được khóa trong 250 ms. Hai đường dẫn chỉ trả trạng thái chung. Không xác nhận trạng thái từng Agent, khả năng ghi đĩa hoặc kết nối Telegram.
 - Trong Terminal container chạy `python3 /opt/guard/run.py queue` để xem số bản ghi đang chờ, cách ly và đã loại khi đầy. Không gửi yêu cầu mạng.
 - Chạy `python3 /opt/guard/run.py doctor` để xem các số liệu trên và kiểm tra thêm. Trên Hub, lệnh gọi /ready qua localhost. Trên Agent, lệnh kiểm tra quyền đọc file journal và Fail2ban, rồi gửi một yêu cầu xác thực tới POST /ingest. Hub 2.1 kiểm tra khóa, tên máy và SQLite, không ghi sự kiện hoặc gửi Telegram. Hub 2.0 chưa hỗ trợ yêu cầu thử này. Mã thoát 0 khi đạt và 1 khi có lỗi. Kiểm tra thành công không xóa bản ghi bị cách ly.
-- Agent khai báo User-Agent VPS-Guard-Agent/3.0.1 kèm URL dự án. Với HTTP 403, Hub:auth nghĩa là Hub không nhận được khóa hợp lệ, Hub:node nghĩa là tên máy không khớp khóa. Với source unconfirmed, đối chiếu CF-Ray trong Cloudflare Security Events nếu có. Có Ray ID chưa khẳng định Cloudflare chặn. User-Agent chỉ để định danh ứng dụng, không dùng làm bằng chứng xác thực.
+- Agent khai báo User-Agent VPS-Guard-Agent/3.1.0 kèm URL dự án. Với HTTP 403, Hub:auth nghĩa là Hub không nhận được khóa hợp lệ, Hub:node nghĩa là tên máy không khớp khóa. Với source unconfirmed, đối chiếu CF-Ray trong Cloudflare Security Events nếu có. Có Ray ID chưa khẳng định Cloudflare chặn. User-Agent chỉ để định danh ứng dụng, không dùng làm bằng chứng xác thực.
 - Agent chuyển bản ghi sai tên máy, sai định dạng sự kiện hoặc JSON hỏng sang bảng quarantine trong cùng giao dịch SQLite trước khi gửi bản ghi kế tiếp. Không tự sửa nguồn gốc, không gửi lại hay tự xóa các bản ghi này. Giữ thư mục dữ liệu riêng cho từng máy. Khi có bản ghi bị cách ly, đối chiếu cấu hình và lịch sử triển khai. Các lỗi HTTP vẫn giữ nguyên bản ghi để thử lại. Khi hàng chờ vượt 5.000 mục, giới hạn cũ vẫn áp dụng.
 
 ## Nâng cấp từ bản đang chạy

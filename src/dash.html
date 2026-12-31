@@ -350,6 +350,8 @@
         overflow-wrap: anywhere;
         font-family: monospace;
       }
+      .region {display:block;font:12px/1.45 system-ui,sans-serif;margin-top:4px;color:var(--muted)}
+      #bottom a {color:var(--mint)}
       td button {
         min-height: 32px;
         padding: 6px 10px;
@@ -775,7 +777,7 @@
                 <th>Thời gian · VN</th>
                 <th>Máy chủ</th>
                 <th>Sự kiện</th>
-                <th>Địa chỉ IP</th>
+                <th>IP · Khu vực ước tính</th>
                 <th>Xử lý</th>
               </tr>
             </thead>
@@ -850,7 +852,7 @@
         </div>
         <small id="bottom"
           >Cập nhật theo yêu cầu · Giờ Việt Nam (UTC+7) · Thời điểm sự kiện không thể hiện trạng thái
-          online.</small
+          online. Vị trí IP chỉ mang tính ước tính · <a href="https://db-ip.com/" target="_blank" rel="noopener noreferrer">DB-IP</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a></small
         >
       </main>
     </div>
@@ -1192,6 +1194,7 @@
           "Máy chủ": n,
           Loại: d.labels[k],
           "IP nguồn": ip,
+          ...(ip ? {"Khu vực ước tính": d.regions?.[ip]} : {}),
           "Nội dung": info,
         })) {
           const a = add(box, "div");
@@ -1476,7 +1479,8 @@
             "tag",
           );
           tag.style.setProperty("--tone", color[k]);
-          add(tr, "td", ip || "—");
+          const source = add(tr, "td", ip || "—");
+          if (ip && d.regions?.[ip]) add(source, "small", d.regions[ip], "region");
           button(add(tr, "td"), d.reviewed[i] ? "✓ Đã xem" : "Chi tiết", () => details(i, d));
         });
         $("empty").textContent = d.items.length
@@ -1554,12 +1558,13 @@
               .replaceAll('"', '""') +
             '"';
           const lines = [
-            ["Giờ VN", "VPS", "Loại", "IP", "Chi tiết", "Đã xem"],
+            ["Giờ VN", "VPS", "Loại", "IP", "Khu vực ước tính (DB-IP)", "Chi tiết", "Đã xem"],
             ...d.items.map(([t, n, k, ip, s], i) => [
               fmt(t, true),
               n,
               d.labels[k],
               ip,
+              d.regions?.[ip] || "",
               s,
               d.reviewed[i] ? "Có" : "Chưa",
             ]),

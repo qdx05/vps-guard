@@ -1,3 +1,4 @@
+import location
 import fleet
 import admin
 import passkeys
@@ -96,6 +97,13 @@ def private_login(ip, info):
     return ip, re.sub(r"SHA256:([A-Za-z0-9+/]{6})[A-Za-z0-9+/=]+", r"SHA256:\1…", info)
 
 
+def message_source(kind, ip, info):
+    area = location.region(ip)
+    if kind == "login":
+        ip, info = private_login(ip, info)
+    return " ".join(filter(None, [ip, "· ≈ " + area if area else "", info]))
+
+
 def deliver(msg):
     with lock:
         if msg["chat"] != get("chat"):
@@ -129,18 +137,13 @@ def save(e):
         if kind == "trusted" or e["n"] + ":" + kind in json.loads(get("muted", "[]")):
             return 200
         print("Alert", e["n"], e["k"], flush=True)
-        ip, info = e["ip"], e["info"]
-        if e["k"] == "login":
-            ip, info = private_login(ip, info)
         note(
             "🛡 "
             + e["n"]
             + " · "
             + LABEL[e["k"]]
             + "\n"
-            + ip
-            + " "
-            + info
+            + message_source(kind, e["ip"], e["info"])
             + "\n"
             + stamp(e["t"])
             + " VN"
@@ -274,7 +277,7 @@ def botupdate(u):
         note(
             "\n".join(
                 " ".join(
-                    [stamp(t), a, *(private_login(ip, s) if k == "login" else (ip, s))]
+                    [stamp(t), a, message_source(k, ip, s)]
                 )
                 for t, a, ip, s in common.db.execute(
                     "select t,n,ip,info from alerts where k=? order by t desc,rowid desc limit 8",
@@ -576,6 +579,8 @@ class Web(http.server.BaseHTTPRequestHandler):
                         q.get("status", [""])[0],
                         q.get("export", [""])[0] == "1",
                     )
+                # Resolve only the returned page, outside the SQLite critical section.
+                d["regions"] = {ip: location.region(ip) for ip in {r[3] for r in d["items"]} if ip}
                 return self.reply(d)
             elif self.headers.get("X-Guard") == "1":
                 if p == "/pair":
