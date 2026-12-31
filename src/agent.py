@@ -315,6 +315,9 @@ def filewatch(p):
 def run():
     start(lambda: sendloop(deliver, deliver_batch))
     start(bans)
+    if env.get("VG_LIMITS"):
+        import checks
+        start(lambda: checks.monitor(env["VG_LIMITS"], record))
     for p in ["/host-passwd"] + glob.glob("/keys/*"):
         if path.isfile(p):
             start(lambda p=p: filewatch(p))

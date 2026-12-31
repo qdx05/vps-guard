@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 import urllib.request as req
 from datetime import datetime, timedelta, timezone
 
-VERSION = "2.2"
+VERSION = "3.0"
 BATCH_LIMIT = 32
 MAX_BODY = 32768
 env = os.environ
@@ -51,6 +51,13 @@ def init():
     CREATE INDEX IF NOT EXISTS by_node ON alerts(n,t);
     CREATE INDEX IF NOT EXISTS by_kind ON alerts(k,t);
     CREATE INDEX IF NOT EXISTS node_kind_time ON alerts(n,k,t);
+    CREATE TABLE IF NOT EXISTS agents(name TEXT PRIMARY KEY,description TEXT,hash TEXT UNIQUE);
+    CREATE TABLE IF NOT EXISTS hook_seen(ref TEXT PRIMARY KEY,hash TEXT,t INTEGER);
+    CREATE INDEX IF NOT EXISTS hook_time ON hook_seen(t);
+    CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY,t INTEGER,label TEXT,event TEXT);
+    CREATE TABLE IF NOT EXISTS incidents(id INTEGER PRIMARY KEY AUTOINCREMENT,ref TEXT,label TEXT,
+        started INTEGER,ended INTEGER,hits INTEGER DEFAULT 1,manual INTEGER DEFAULT 0);
+    CREATE UNIQUE INDEX IF NOT EXISTS ongoing ON incidents(ref) WHERE ended IS NULL;
     CREATE TABLE IF NOT EXISTS passkeys(
         id INTEGER PRIMARY KEY AUTOINCREMENT, ident BLOB UNIQUE NOT NULL,
         data BLOB NOT NULL, name TEXT NOT NULL, created INTEGER NOT NULL,
@@ -165,7 +172,7 @@ def next_delivery(validate=False):
 def valid_alert(e):
     return (
         isinstance(e, dict)
-        and e.get("k") in ("login", "scan", "ban", "file", "health", "docker")
+        and e.get("k") in ("login", "scan", "ban", "file", "health", "docker", "resource", "normal")
         and type(e.get("t")) is int
         and all(isinstance(e.get(k), str) and len(e[k]) <= 260
                 for k in ("id", "ip", "info"))

@@ -1,3 +1,4 @@
+import fleet
 import admin
 import passkeys
 import sqlite3
@@ -19,6 +20,12 @@ from common import clean, env, get, lock, post, put, queue, sendloop, stamp, sta
 
 PAGE = Path(__file__).with_name("dash.html").read_bytes()
 ICONS = {
+    "/manifest.webmanifest": ("application/manifest+json", json.dumps({
+        "name": "VPS Guard", "short_name": "VPS Guard", "start_url": "/", "display": "standalone",
+        "theme_color": "#101d30", "background_color": "#0b1019",
+        "icons": [{"src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml"},
+                  {"src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png"}]
+    }).encode()),
     "/favicon.svg": ("image/svg+xml", Path(__file__).with_name("favicon.svg").read_bytes()),
     "/apple-touch-icon.png": ("image/png", Path(__file__).with_name("apple-touch-icon.png").read_bytes()),
 }
@@ -63,6 +70,8 @@ LABEL = {
     "file": "Thay đổi tệp",
     "health": "Lỗi giám sát",
     "docker": "Container mới",
+    "resource": "Tài nguyên vượt ngưỡng",
+    "normal": "Tài nguyên phục hồi",
     "trusted": "SSH tin cậy",
 }
 
@@ -144,7 +153,7 @@ def last_seen():
         node: common.db.execute(
             "select max(t) from alerts where n=?", (node,)
         ).fetchone()[0]
-        for node in keys
+        for node in fleet.names(keys)
     }
 
 
@@ -206,6 +215,7 @@ def snapshot(
         labels=LABEL,
         stats={LABEL[k]: counts.get(k, 0) for k in LABEL},
         nodes=last_seen(),
+        openApps=fleet.open_count(),
         pending=common.db.execute("select count(*) from queue").fetchone()[0],
         chat=bool(get("chat")),
     )
@@ -236,20 +246,22 @@ def botupdate(u):
         admin.audit("Đã ghép Telegram")
         put("chat", cid)
         put("pair", "")
-        note("✅ VPS Guard đã kết nối. /nodes · /status · /ssh · /attack · /banned")
+        note("✅ VPS Guard đã kết nối. /nodes · /apps · /status · /ssh · /attack · /banned")
         put("last_update", uid)
         return
     if get("chat") != cid or not text.startswith("/"):
         return
     put("last_update", uid)
     if text == "/nodes":
-        note(
-            "Cảnh báo gần nhất • VN\n"
-            + "\n".join(
-                a + " · " + (stamp(t) if t else "Chưa có cảnh báo")
-                for a, t in last_seen().items()
-            )
-        )
+        rows = [a + " · " + (stamp(t) if t else "Chưa có cảnh báo")
+                for a, t in last_seen().items()]
+        for offset in range(0, len(rows), 50):
+            note("Cảnh báo gần nhất • VN\n" + "\n".join(rows[offset:offset+50]))
+    elif text == "/apps":
+        rows = common.db.execute("select label,started from incidents where ended is null "
+                                 "order by id desc limit 8").fetchall()
+        note("Sự cố đang mở • tối đa 8\n" +
+             ("\n".join(stamp(t)+" · "+label[:300] for label,t in rows) or "Chưa ghi nhận"))
     elif text in ("/status", "/security"):
         now = int(time.time())
         counts = totals(" from alerts where t>? and t<=?", [now - 86400, now])
@@ -272,7 +284,7 @@ def botupdate(u):
             or "Chưa có cảnh báo"
         )
     else:
-        note("/nodes /status /ssh /attack /banned")
+        note("/nodes /apps /status /ssh /attack /banned")
 
 
 def pair(sid):
@@ -370,7 +382,7 @@ class Web(http.server.BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header(
             "Content-Security-Policy",
-            f"default-src 'none'; connect-src 'self'; img-src 'self'; script-src 'sha256-{SCRIPT_HASH}'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            f"default-src 'none'; connect-src 'self'; img-src 'self'; manifest-src 'self'; script-src 'sha256-{SCRIPT_HASH}'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         )
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -409,15 +421,20 @@ class Web(http.server.BaseHTTPRequestHandler):
                     return self.reply({"status": "unavailable"}, 503)
                 return self.reply({"status": "ok"})
             auth = self.headers.get("Authorization", "").encode()
+            if postmethod and p.startswith("/coolify/"):
+                token = p[9:]
+                with lock:
+                    allowed = fleet.hook_ok(token)
+                if not allowed:
+                    return self.reply({}, 403)
+                data = self.body(65536)
+                with lock, common.db:
+                    if not fleet.hook_ok(token):
+                        raise PermissionError()
+                    accepted = fleet.receive(data, note)
+                return self.reply({"accepted": accepted})
             if postmethod and p == "/ingest":
-                n = next(
-                    (
-                        a
-                        for a, k in keys.items()
-                        if hmac.compare_digest(auth, ("Bearer " + k).encode())
-                    ),
-                    None,
-                )
+                n = fleet.authenticate(auth, keys)
                 if not n:
                     return self.reply({}, 403, ingest_error="auth")
                 e = self.body(common.MAX_BODY)
@@ -436,11 +453,15 @@ class Web(http.server.BaseHTTPRequestHandler):
                     if any(x.get("n") != n for x in events):
                         return self.reply({}, 403, ingest_error="node")
                     with lock, common.db:
+                        if fleet.authenticate(auth, keys) != n:
+                            raise PermissionError()
                         for event in events:
                             if save(event) != 200:
                                 raise ValueError("batch rejected")
                     return self.reply(b"BATCH-OK")
                 with lock, common.db:
+                    if fleet.authenticate(auth, keys) != n:
+                        raise PermissionError()
                     code = save(e)
                 return self.reply(b"OK", code)
             if postmethod and p == "/telegram":
@@ -511,17 +532,22 @@ class Web(http.server.BaseHTTPRequestHandler):
                     admin.recovered.discard(sid)
                 return self.reply({}, cookie="")
             if p == "/manage":
-                data = self.body(4096)
+                data = self.body(32768)
                 with lock, common.db:
                     if not admin.valid(sid):
                         raise PermissionError()
-                    if data["action"] == "revokePasskey":
+                    if data["action"] == "fleet":
+                        result = fleet.summary(last_seen(), data.get("apps", True))
+                    elif data["action"] in fleet.ACTIONS:
+                        result = fleet.change(data, sid, PASSWORD, keys, note)
+                    elif data["action"] == "revokePasskey":
                         passkeys.revoke(data, PASSWORD, sid)
                         result = {}
                     else:
-                        result = admin.change(data, sid, PASSWORD, keys)
+                        result = admin.change(data, sid, PASSWORD, fleet.names(keys))
                     if data["action"] == "settings":
                         result["recoverySession"] = sid in admin.recovered
+                        result["hosts"] = fleet.names(keys)
                 return self.reply(result)
             if p == "/api":
                 query = path.query
@@ -537,7 +563,7 @@ class Web(http.server.BaseHTTPRequestHandler):
                 search = q.get("q", [""])[0].strip()[:100]
                 page = max(0, min(100000, int(q.get("page", ["0"])[0])))
                 until = int(q.get("until", ["0"])[0])
-                if (n and n not in keys) or (kind and kind not in LABEL):
+                if (n and n not in fleet.names(keys)) or (kind and kind not in LABEL):
                     return self.reply({}, 400)
                 with lock:
                     d = snapshot(
@@ -618,6 +644,9 @@ class BoundedServer(http.server.ThreadingHTTPServer):
 
 
 def run():
+    if env.get("VG_SITES"):
+        import checks
+        start(lambda: checks.websites(env["VG_SITES"], note))
     start(lambda: sendloop(deliver))
     print("Hub listening on 9187", flush=True)
     BoundedServer(("0.0.0.0", 9187), Web).serve_forever()

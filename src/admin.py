@@ -271,7 +271,7 @@ def change(data, sid, password, nodes):
         }:
             raise ValueError()
         put("muted", json.dumps(sorted(set(opts))))
-        audit("Cập nhật Telegram · tắt " + (", ".join(opts) or "không có"))
+        audit("Cập nhật Telegram · tắt " + (", ".join(opts) if 0 < len(opts) <= 10 else str(len(opts)) + " mục"))
     elif action == "unlink":
         for k in ("chat", "pair", "hook", "expiry"):
             put(k, "")

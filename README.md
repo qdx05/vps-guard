@@ -1,6 +1,30 @@
-# VPS Guard 2.2 | Oracle, quynhdx và dev-vm
+# VPS Guard 3.0
 
-Dashboard và cảnh báo Telegram cho ba máy Ubuntu. Hub và Agent dùng chung image GHCR. Agent chỉ gửi sự kiện cần xử lý, không gửi heartbeat. Dashboard cập nhật khi mở hoặc khi bạn thao tác.
+Hub và Agent dùng chung image GHCR. Mặc định chỉ gửi sự kiện, không có heartbeat, không truy vấn Coolify định kỳ và không gắn Docker socket. Dashboard chỉ cập nhật khi mở hoặc thao tác. Có giao diện sáng và tối. Trên iPhone dùng Safari → Chia sẻ → Thêm vào Màn hình chính. Trang cần có mạng, không lưu bản sao ngoại tuyến của dữ liệu quản trị.
+
+## Nâng từ 2.2
+
+Giữ nguyên khóa, volume, tên máy và cổng. Kéo image mới cho Oracle trước rồi hai Agent. Không bắt buộc đổi biến. Xem quy trình sao lưu và kiểm tra bên dưới. Với Compose cũ, chỉ thêm các dòng tùy chọn VG_LIMITS và VG_SITES từ mẫu nếu muốn bật. Dùng Hub 3.0 trước khi bật các cảnh báo mới trên Agent.
+
+### Thêm máy
+
+1. Trên Ubuntu kiểm tra nhóm bằng lệnh `getent group systemd-journal`. Lấy số sau dấu hai chấm thứ hai. Kiểm tra /var/log/journal có journal trên đĩa, Fail2ban ghi /var/log/fail2ban.log và nhóm adm là 4.
+2. Đăng nhập → VPS → Thêm VPS. Điền tên riêng, mô tả và GID. Xác nhận bằng mật khẩu quản trị và mã Authenticator mới nếu có 2FA. Hỗ trợ tối đa 256 tên gồm cả 3 máy gốc và các tên đã thu hồi.
+3. Tạo Docker Compose Empty trên đúng máy trong Coolify. Dán Compose và lưu hai biến VG_KEY, VG_HUB từ màn hình xác nhận. Khóa chỉ hiện lần này. Không chia sẻ ảnh màn hình. Mỗi máy có thư mục Agent riêng. Deploy rồi chạy `python3 /opt/guard/run.py doctor` trong Terminal của Agent. Hub không cần build hay deploy lại.
+4. Trong mục VPS, Đổi khóa hoặc Thu hồi có hiệu lực ngay. Agent bị thu hồi vẫn thử lại khi có tin chờ, hãy dừng Agent nếu ngừng sử dụng. Cấp lại cho đúng máy, không tái dùng tên máy khác vì lịch sử và quy tắc SSH được giữ theo tên. Khi đổi khóa của máy gốc, cập nhật cả biến tương ứng trong Coolify để đồng bộ cấu hình trước khi redeploy. Hub ưu tiên trạng thái trong SQLite, kể cả khi đã thu hồi. Khôi phục DB cũ hoặc quay lại 2.2 có thể kích hoạt lại khóa cũ và làm mất quyền của máy mới.
+
+### Sự cố ứng dụng
+
+1. Trong Ứng dụng → Tạo URL, xác nhận rồi sao chép URL bí mật. Trong Coolify → Notifications → Webhook, dán URL, bật thông báo, chọn sự kiện phù hợp, lưu và gửi thử. Mở lại Ứng dụng hoặc nhấn Làm mới. [Hướng dẫn Coolify](https://coolify.io/docs/core/notifications/channels/webhook/setup).
+2. Bật cả lỗi và thành công cho triển khai, thay đổi trạng thái, khởi động lại, sao lưu, tác vụ và kết nối máy chủ nếu phiên bản Coolify có hỗ trợ. Kiểm tra Telegram → Gửi tin thử. Dùng /apps xem tối đa 8 sự cố mở mới nhất. Chỉ kiểm tra được các sự kiện Coolify gửi. Hub ngừng hoạt động sẽ không tự báo được. Không dùng mốc sự kiện cuối để kết luận dịch vụ còn hoạt động.
+3. URL webhook là bí mật dùng qua HTTPS, có thể xuất hiện trong access log proxy. Hạn chế quyền xem log, che đường dẫn /coolify/ và đổi URL khi nghi lộ. Hub chỉ lưu bản băm bí mật. Không ghi nguyên payload, output, message hay URL triển khai. Tên tài nguyên có thể xuất hiện trên Telegram. Webhook này dùng URL bí mật, không xác minh chữ ký payload.
+4. Hub nhóm theo loại và định danh tài nguyên hoặc tên kèm ngữ cảnh. Tách bản preview khi có số PR. Đếm theo thời điểm nhận. Bỏ qua bản tin giống lần gần nhất trong 60 giây cùng nhóm. Cảnh báo một lần khi mở và khi nhận phục hồi tương ứng. Các lần tự khởi động lại là thông báo riêng. Nếu thiếu sự kiện phục hồi hoặc định danh không khớp, xác minh trong Coolify rồi đóng thủ công. Lịch sử hiện 100 sự kiện gần nhất trong 1.000 bản ghi, tối đa 356 sự cố ưu tiên đang mở. Không tự xóa sự cố đang mở.
+
+### Tùy chọn, mặc định tắt
+
+- Agent `VG_LIMITS=90,90,85` đặt phần trăm CPU, RAM, đĩa. Đọc /proc và filesystem chứa /logs, /state mỗi phút. Số đo phản ánh những gì container nhìn thấy. Báo sau hai mẫu liên tiếp đạt ngưỡng, báo phục hồi sau hai mẫu thấp hơn ngưỡng ít nhất 5 điểm. Không gửi chỉ số định kỳ. Xem trong Nhật ký và Telegram.
+- Hub `VG_SITES=example.org,www.example.org` chỉ bật cho website của bạn chấp nhận HEAD /. Tối đa 10 hostname công khai, không điền URL, cổng hoặc đường dẫn. Khi bật, Hub kiểm tra HTTPS cổng 443 lúc chạy và cách 15 phút sau mỗi vòng, không theo redirect. HTTP 200–399 được coi là đạt. Cảnh báo chứng chỉ còn dưới 15 ngày. Đây là kiểm tra từ Hub tới điểm kết thúc TLS, có thể là CDN. Kết quả chỉ ghi khi đổi trạng thái. Để trống nếu muốn hoàn toàn theo sự kiện.
+- Thử cục bộ bằng `python3 -B -m unittest discover -s tests`. Các test dùng dữ liệu giả, máy chủ HTTP loopback và mô phỏng website. Khi triển khai thật, kiểm tra thêm lời gọi webhook và nhận Telegram.
 
 ## Face ID và passkey
 
@@ -24,7 +48,7 @@ Nâng Hub Oracle trước, sau đó kéo cùng phiên bản cho các Agent. Gi�
 - GET hoặc HEAD /health trả HTTP 200 khi Hub phản hồi. GET hoặc HEAD /ready kiểm tra thêm khả năng đọc bảng queue và alerts của SQLite. HTTP 503 khi không đọc được hoặc không lấy được khóa trong 250 ms. Hai đường dẫn chỉ trả trạng thái chung. Không xác nhận trạng thái từng Agent, khả năng ghi đĩa hoặc kết nối Telegram.
 - Trong Terminal container chạy `python3 /opt/guard/run.py queue` để xem số bản ghi đang chờ, cách ly và đã loại khi đầy. Không gửi yêu cầu mạng.
 - Chạy `python3 /opt/guard/run.py doctor` để xem các số liệu trên và kiểm tra thêm. Trên Hub, lệnh gọi /ready qua localhost. Trên Agent, lệnh kiểm tra quyền đọc file journal và Fail2ban, rồi gửi một yêu cầu xác thực tới POST /ingest. Hub 2.1 kiểm tra khóa, tên máy và SQLite, không ghi sự kiện hoặc gửi Telegram. Hub 2.0 chưa hỗ trợ yêu cầu thử này. Mã thoát 0 khi đạt và 1 khi có lỗi. Kiểm tra thành công không xóa bản ghi bị cách ly.
-- Agent khai báo User-Agent VPS-Guard-Agent/2.2 kèm URL dự án. Với HTTP 403, Hub:auth nghĩa là Hub không nhận được khóa hợp lệ, Hub:node nghĩa là tên máy không khớp khóa. Với source unconfirmed, đối chiếu CF-Ray trong Cloudflare Security Events nếu có. Có Ray ID chưa khẳng định Cloudflare chặn. User-Agent chỉ để định danh ứng dụng, không dùng làm bằng chứng xác thực.
+- Agent khai báo User-Agent VPS-Guard-Agent/3.0 kèm URL dự án. Với HTTP 403, Hub:auth nghĩa là Hub không nhận được khóa hợp lệ, Hub:node nghĩa là tên máy không khớp khóa. Với source unconfirmed, đối chiếu CF-Ray trong Cloudflare Security Events nếu có. Có Ray ID chưa khẳng định Cloudflare chặn. User-Agent chỉ để định danh ứng dụng, không dùng làm bằng chứng xác thực.
 - Agent chuyển bản ghi sai tên máy, sai định dạng sự kiện hoặc JSON hỏng sang bảng quarantine trong cùng giao dịch SQLite trước khi gửi bản ghi kế tiếp. Không tự sửa nguồn gốc, không gửi lại hay tự xóa các bản ghi này. Giữ thư mục dữ liệu riêng cho từng máy. Khi có bản ghi bị cách ly, đối chiếu cấu hình và lịch sử triển khai. Các lỗi HTTP vẫn giữ nguyên bản ghi để thử lại. Khi hàng chờ vượt 5.000 mục, giới hạn cũ vẫn áp dụng.
 
 ## Nâng cấp từ bản đang chạy

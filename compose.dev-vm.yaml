@@ -12,6 +12,7 @@ services:
     mem_limit: 96m
     cpus: 0.25
     environment:
+      VG_LIMITS: "${VG_LIMITS:-}"
       VG_NODE: "dev-vm"
       VG_KEY: ${VG_DEV}
       VG_JOURNAL_GID: "999"

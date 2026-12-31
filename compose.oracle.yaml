@@ -17,6 +17,7 @@ services:
       VG_LOCAL: ${VG_LOCAL}
       VG_QDX: ${VG_QDX}
       VG_DEV: ${VG_DEV}
+      VG_SITES: "${VG_SITES:-}"
       VG_DOMAIN: ${VG_DOMAIN}
     expose: ["9187"]
     volumes:
@@ -35,6 +36,7 @@ services:
     mem_limit: 96m
     cpus: 0.25
     environment:
+      VG_LIMITS: "${VG_LIMITS:-}"
       VG_NODE: "oracle-main"
       VG_KEY: ${VG_LOCAL}
       VG_JOURNAL_GID: "101"

@@ -7,6 +7,8 @@
     <link rel="icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <meta name="theme-color" content="#101d30" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
     <title>VPS Guard · Quản lý bảo mật</title>
     <style>
       * {
@@ -620,6 +622,43 @@
           max-width: 36%;
         }
       }
+      :root.light {
+        --bg:#f3f6fa; --panel:#fff; --line:#d4dfeb; --muted:#496078;
+        --mint:#006654; --fg:#112439; --btn:#eaf0f7; color-scheme:light;
+      }
+      .light aside,.light select,.light input,.light #nodes button {background:var(--panel)}
+      .light button,.light select,.light input {border-color:var(--line)}
+      .light nav button,.light .eyebrow,.light th {color:var(--muted)}
+      .light nav .active {color:var(--mint);background:#d8f6ee}
+      .light .primary {background:#006654;color:white}
+      .light .danger {color:#b02032}
+      .light #auth {background:var(--bg)}
+      .light .notice {background:#fff0dd;color:#7c4000}
+      .light [style*="--tone"] {--tone:#215180!important}
+      aside {overflow:auto}
+      #nodes {max-height:350px;overflow:auto}
+      #nodes span,#matrix b {overflow-wrap:anywhere;min-width:0}
+      #host {max-width:min(100%,220px)}
+      #appsCount {color:var(--fg);background:var(--btn);font-size:11px;padding:0 5px;border-radius:7px}
+      @media(min-width:741px) and (max-width:930px) {
+        nav button {flex-direction:column;gap:3px}
+      }
+      .fleetBlock {border:1px solid var(--line);border-radius:16px;background:var(--panel);
+        padding:clamp(14px,2vw,24px);margin-bottom:16px;overflow-wrap:anywhere}
+      .fleetBlock h2 {margin:0}
+      .fleetBlock p {margin:12px 0}
+      .fleetBlock .row {flex-wrap:wrap}
+      .fleetBlock .line {padding:14px 0}
+      .fleetBlock small {display:block}
+      .fleetBlock .flex {flex-wrap:wrap}
+      .fleetBlock .urgent {border-left:3px solid #ee785f;padding-left:12px}
+      textarea {resize:vertical;display:block;width:100%;border:1px solid var(--line);
+        border-radius:8px;background:var(--bg);color:inherit;font:13px/1.5 monospace;padding:10px}
+      @media(max-width:740px){
+        nav {display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+        nav button {width:100%}
+        .fleetBlock .row {align-items:flex-start}
+      }
     </style>
   </head>
   <body>
@@ -657,6 +696,8 @@
           <span class="eyebrow">Quản lý</span> <button data-view="overview">Tổng quan</button
           ><button data-view="log">Nhật ký</button><button data-view="rules">Tin cậy</button
           ><button data-view="telegram">Telegram</button><button data-view="security">Bảo mật</button>
+          <button data-view="fleet">VPS</button><button data-view="apps">Ứng dụng<span id="appsCount" hidden></span></button>
+          <button id="theme">Giao diện</button>
         </nav>
         <div>
           <div id="user"><b>admin</b><br /><small id="mfa"></small></div>
@@ -671,7 +712,7 @@
           </div>
           <div class="flex" id="tools">
             <select id="host" aria-label="Máy chủ">
-              <option value="">Cả 3 VPS</option>
+              <option value="">Tất cả VPS</option>
             </select>
             <select id="period" aria-label="Khoảng thời gian">
               <option value="24">24 giờ</option>
@@ -682,6 +723,8 @@
           </div>
         </div>
         <div id="error" role="alert" class="notice"></div>
+        <div id="fleet" hidden></div>
+        <div id="apps" hidden></div>
         <div id="overview">
           <div id="cards" class="cards"></div>
           <div class="grid">
@@ -824,6 +867,9 @@
       "use strict";
       const $ = (id) => document.getElementById(id);
       const icons = {
+        theme:"M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18 M12 3v18",
+        fleet:"M3 3h18v7H3z M3 14h18v7H3z M6 6h2 M6 17h2",
+        apps:"M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
         shield: "M12 2 21 6V12Q21 18 12 22Q3 18 3 12V6Z M8 12l3 3 5-6",
         overview: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
         log: "M4 4h16v16H4z M8 8h8 M8 12h8 M8 16h4",
@@ -879,9 +925,24 @@
         health: "#ff8c99",
         file: "#eda9ee",
         docker: "#b5d6ff",
+        resource: "#ffbc77", normal: "#57e2bf",
         trusted: "#9bb6ce",
       };
+      icon($("theme"),"theme");
+      function theme(light) {
+        document.documentElement.classList.toggle("light",light);
+        $("theme").lastChild.textContent = light ? "Chế độ tối" : "Chế độ sáng";
+        document.querySelector('meta[name="theme-color"]').content = light ? "#f3f6fa" : "#101d30";
+      }
+      try { theme(localStorage.getItem("theme")==="light"); } catch {}
+      $("theme").onclick = () => {
+        const light = !document.documentElement.classList.contains("light");
+        theme(light);
+        try { localStorage.setItem("theme",light?"light":"dark"); } catch {}
+      };
       const names = {
+        fleet: "Máy chủ VPS",
+        apps: "Sự cố ứng dụng",
         overview: "Tổng quan bảo mật",
         log: "Nhật ký",
         rules: "SSH tin cậy",
@@ -941,11 +1002,12 @@
         modal.close();
         $("auth").hidden = false;
         $("app").hidden = true;
-        for (const k of ["passkeyList", "rows", "pair", "entries", "audit", "content", "nodes", "cards", "matrix"])
+        for (const k of ["fleet", "apps", "passkeyList", "rows", "pair", "entries", "audit", "content", "nodes", "cards", "matrix"])
           $(k).replaceChildren();
         $("q").value = query = "";
         $("login").reset();
         $("host").options.length = 1;
+        countApps(0);
         $("filters").reset();
         $("pwd").focus();
         model = null;
@@ -1082,6 +1144,7 @@
         $("pair").replaceChildren();
         window.scrollTo(0, 0);
         if (dashboard) load();
+        else if (view==="fleet" || view==="apps") fleetView();
         else settings();
       }
       function confirmChange(title, descr, action, args = {}, extras = null, done = null) {
@@ -1185,13 +1248,149 @@
           );
         }
       }
+      function countApps(n) {
+        $("appsCount").hidden=!n;
+        $("appsCount").textContent=n||"";
+      }
+      function hosts(nodes) {
+        const h = $("host"), selected = h.value;
+        h.replaceChildren();
+        add(h,"option","Tất cả "+nodes.length+" VPS").value = "";
+        for (const node of nodes) add(h,"option",node).value = node;
+        if (nodes.includes(selected)) h.value = selected;
+      }
+      function copyField(title,value,rows) {
+        const t = add(add(box,"label",title),"textarea");
+        t.readOnly = true;
+        t.rows = rows;
+        t.value = value;
+        const b = button(box,"Sao chép "+title,async () => {
+          t.focus();
+          t.select();
+          try {
+            await navigator.clipboard.writeText(value);
+            b.textContent = "Đã sao chép";
+          } catch {
+            $("warning").textContent = "Đã chọn nội dung. Dùng lệnh Sao chép trên máy.";
+          }
+        });
+      }
+      function provision(action, node="") {
+        const fresh = action==="addNode";
+        let name=node, gid="999";
+        confirmChange(fresh?"Thêm VPS":"Đổi khóa · "+node,
+          fresh?"Dùng tên riêng cho từng máy. Xem GID bằng lệnh getent group systemd-journal trên VPS.":
+          "Khóa cũ dừng ngay. Cập nhật biến của Agent rồi triển khai lại. Giữ nguyên volume.",
+          action, {}, root => {
+            const id = fresh ? field(root,"Tên máy · ví dụ web-04") : null;
+            const desc = fresh ? field(root,"Mô tả (tùy chọn)") : null;
+            const group = fresh ? field(root,"GID systemd-journal","number") : null;
+            if (group) group.value=gid;
+            const otp=keyFields(root,false);
+            return () => {
+              if (fresh) {
+                name=id.value.trim();
+                gid=group.value;
+                if (!/^[a-z][a-z0-9-]{0,31}$/.test(name) || Array.from($("host").options).some(x=>x.value===name))
+                  throw Error("Tên phải duy nhất, bắt đầu bằng chữ thường, tối đa 32 ký tự a-z, 0-9 hoặc dấu -.");
+                if (!/^[1-9]\d{0,8}$/.test(gid)) throw Error("Kiểm tra GID.");
+              }
+              return {node:name,description:desc?.value,...otp()};
+            };
+          }, d => {
+            show("Cấu hình · "+name);
+            add(box,"p","Khóa chỉ hiện lần này. Lưu trong Environment Variables của Agent trên Coolify.");
+            if (fresh) {
+              const compose="services:\n  agent:\n    image: ghcr.io/qdx05/vps-guard:main\n    restart: unless-stopped\n    read_only: true\n    cap_drop: [ALL]\n    cap_add: [CHOWN, SETUID, SETGID]\n    security_opt: [\"no-new-privileges:true\"]\n    pids_limit: 64\n    mem_limit: 96m\n    cpus: 0.25\n    environment:\n      VG_LIMITS: \"${VG_LIMITS:-}\"\n      VG_NODE: \"dev-vm\"\n      VG_KEY: ${VG_KEY}\n      VG_JOURNAL_GID: \"999\"\n      VG_HUB: \"${VG_HUB}\"\n      VG_TRUST: ${VG_TRUST:-}\n      VG_SCAN_LIMIT: \"${VG_SCAN_LIMIT:-5}\"\n      VG_SCAN_HOURS: \"${VG_SCAN_HOURS:-6}\"\n    volumes:\n      - /data/security-monitor/push-lite/agent:/state\n      - /etc/machine-id:/machine:ro\n      - /etc/passwd:/host-passwd:ro\n      - /var/log:/logs:ro\n";
+              copyField("Compose",compose.replace("dev-vm",name).replace('"999"','"'+gid+'"'),7);
+            }
+            copyField("biến môi trường","VG_KEY="+d.secret+"\nVG_HUB="+location.origin,4);
+            if (!fresh) add(box,"small","Nếu Compose dùng VG_LOCAL, VG_QDX hoặc VG_DEV, cập nhật giá trị biến tương ứng cho Agent. Hub ưu tiên khóa mới trong /state.");
+            modal.scrollTop=0;
+            fleetView();
+          });
+      }
+      function block(root,title) {
+        const section=add(root,"section","","fleetBlock");
+        const row=add(section,"div","","row");
+        add(row,"h2",title);
+        return [section,add(row,"div","","flex")];
+      }
+      async function fleetView() {
+        const current=++seq, root=$(view);
+        root.replaceChildren();
+        try {
+          const d=await manage("fleet",{apps:view==="apps"});
+          if (current!==seq) return;
+          model=d;
+          hosts(d.hosts.map(row=>row[0]));
+          countApps(d.openApps);
+          $("scope").textContent="Theo sự kiện · Cập nhật "+fmt(Date.now()/1000,true)+" (VN)";
+          if (view==="fleet") {
+            const [list,tools]=block(root,d.hosts.filter(r=>r[3]).length+" VPS được phép gửi");
+            button(tools,"Làm mới",fleetView);
+            button(tools,"Thêm VPS",()=>provision("addNode"),"primary");
+            add(list,"p","Mốc thời gian là sự kiện gần nhất. Agent không gửi heartbeat.");
+            const filter=field(list,"Tìm máy");
+            filter.type="search";
+            filter.oninput=()=>list.querySelectorAll(".line").forEach(x=>x.hidden=!x.dataset.query.includes(filter.value.toLowerCase()));
+            for (const [node,t,desc,on] of d.hosts) {
+              const row=add(list,"div","","line row");
+              row.dataset.query=(node+" "+desc).toLowerCase();
+              const info=add(row,"div");
+              add(info,"b",node+(on?"":" · Đã thu hồi"));
+              add(info,"small",(desc?desc+" · ":"")+fmt(t));
+              const tools=add(row,"div","","flex");
+              button(tools,"Nhật ký",()=>{$("host").value=node; navigate("log");});
+              button(tools,on?"Đổi khóa":"Cấp lại",()=>provision("rotateNode",node));
+              if(on) button(tools,"Thu hồi",()=>confirmChange("Thu hồi · "+node,
+                "Hub sẽ từ chối mọi bản tin của máy này. Lịch sử được giữ lại.","disableNode",{node},
+                r=>keyFields(r,false)),"danger");
+            }
+            return;
+          }
+          const [hook,tools]=block(root,d.hook?"Webhook đã bật":"Kết nối Coolify");
+          button(tools,"Làm mới",fleetView);
+          button(tools,d.hook?"Đổi URL":"Tạo URL",()=>confirmChange("Webhook Coolify",
+            "URL cũ sẽ hết hiệu lực ngay. Chỉ chia sẻ URL mới với Coolify.","newHook",{},r=>keyFields(r,false),data=>{
+              show("Kết nối Coolify");
+              add(box,"p","Trong Notifications → Webhook, dán URL, bật các sự kiện cần theo dõi và gửi thử. URL chỉ hiện lần này.");
+              copyField("URL",location.origin+"/coolify/"+data.secret,4);
+              fleetView();
+            }),"primary");
+          if(d.hook) button(tools,"Tắt",()=>confirmChange("Tắt webhook","Coolify sẽ không gửi được sự kiện tới URL này.","stopHook",{},r=>keyFields(r,false)),"danger");
+          add(hook,"p","Bật cả sự kiện lỗi và thành công trong Coolify. Sau khi gửi thử, chọn Làm mới để kiểm tra lịch sử.");
+          const open=d.incidents.filter(x=>!x[3]);
+          const [list]=block(root,d.openApps+" sự cố đang mở");
+          if (d.openApps>open.length) add(list,"p","Đang hiện 356 sự cố mới nhất. Đóng các sự cố đã xử lý để xem thêm.");
+          if (!open.length) add(list,"p","Chưa ghi nhận sự cố đang mở. Trạng thái phụ thuộc vào các sự kiện đã nhận.");
+          const [past]=block(root,"Đã xử lý");
+          for (const [id,label,t,end,hits,manual] of d.incidents) {
+            const row=add(end?past:list,"div","","line row"+(end?"":" urgent"));
+            const detail=add(row,"div");
+            add(detail,"b",label);
+            const seconds=Math.max(0,Math.floor((end||Date.now()/1000)-t));
+            add(detail,"small",fmt(t)+" · "+hits+" lần · "+Math.floor(seconds/60)+" phút "+seconds%60+" giây");
+            if(end) add(row,"small",(manual?"Đóng thủ công ":"Phục hồi ")+fmt(end));
+            else button(row,"Đóng sự cố",()=>confirmChange("Đóng thủ công",label,"resolve",{id},r=>keyFields(r,false)));
+          }
+          past.hidden=!d.incidents.some(x=>x[3]);
+          const [events]=block(root,"Sự kiện gần đây");
+          if(!d.history.length) add(events,"p","Chưa nhận sự kiện.");
+          for (const [t,label,event] of d.history) {
+            const row=add(events,"div","","line row");
+            add(row,"b",label);
+            add(row,"small",fmt(t,true)+" · "+event);
+          }
+        } catch(e) {issue(e);}
+      }
       function render(d) {
-        if ($("host").options.length === 1)
-          for (const node of Object.keys(d.nodes)) add($("host"), "option", node).value = node;
+        countApps(d.openApps);
+        hosts(Object.keys(d.nodes));
         const h = +$("period").value,
           node = $("host").value;
         $("scope").textContent =
-          (node || "Cả 3 VPS") +
+          (node || $("host").options[0].text) +
           "  ·  " +
           $("period").selectedOptions[0].text +
           "  ·  Cập nhật " +
@@ -1383,6 +1582,7 @@
           const d = await manage("settings");
           if (current !== seq) return;
           model = d;
+          hosts(d.hosts);
           renderKeys(d);
           $("enroll").disabled = false;
           $("mfa").textContent = d.mfa ? "Đã bật 2FA" : "Chưa bật 2FA";
