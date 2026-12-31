@@ -161,3 +161,78 @@ class FleetTests(unittest.TestCase):
             self.assertIn("$" + "{VG_LIMITS:-}", content)
             if path.stem == "oracle":
                 self.assertIn("$" + "{VG_SITES:-}", content)
+
+    def test_volume_upload_failure_and_warning(self):
+        event = dict(event="volume_backup_success", success=True, storage="data",
+                     resource_name="db", upload_failed=True, warning="private output")
+        fleet.receive(event, self.notes.append)
+        fleet.receive(event, self.notes.append)
+        self.assertEqual(fleet.open_count(), 1)
+        self.assertEqual(len(self.notes), 1)
+        self.assertIn("volume_backup_upload_failed", self.notes[0])
+        fleet.receive(dict(event, upload_failed=False), self.notes.append)
+        self.assertEqual(fleet.open_count(), 1)
+        self.assertIn("volume_backup_warning", self.notes[-1])
+        fleet.receive(dict(event, upload_failed=False, warning=None), self.notes.append)
+        self.assertEqual(fleet.open_count(), 0)
+        self.assertIn("Phục hồi", self.notes[-1])
+        self.assertNotIn("private output", str(self.notes) + str(fleet.summary({})))
+
+    def test_distinct_volumes(self):
+        event = dict(event="volume_backup_failed", resource_uuid="db", resource_name="db",
+                     storage="vol-a", success=False)
+        fleet.receive(event, self.notes.append)
+        fleet.receive(dict(event, storage="vol-b"), self.notes.append)
+        self.assertEqual(fleet.open_count(), 2)
+        fleet.receive(dict(event="volume_backup_recovered", success=True,
+                           backup_uuid="unknown"), self.notes.append)
+        self.assertEqual(fleet.open_count(), 2)
+        fleet.receive(dict(event, event="volume_backup_success", success=True), self.notes.append)
+        self.assertEqual(fleet.open_count(), 1)
+        self.assertIn("vol-b", fleet.summary({})["incidents"][0][1])
+
+    def test_invalid_optional_configuration(self):
+        for value in ("90,90", "0,0,101", "nope"):
+            checks.monitor(value, agent.record)
+        self.assertEqual(common.db.execute("select count(*) from queue").fetchone()[0], 1)
+        with patch.object(checks, "probe") as probe:
+            checks.websites("https://example.org/private", self.notes.append)
+            probe.assert_not_called()
+        self.assertNotIn("private", self.notes[0])
+        self.assertIn("VG_SITES", self.notes[0])
+
+    def test_metrics_resume_after_read_error(self):
+        with patch.object(checks, "cpu", side_effect=[OSError(), (5, 3), (6, 3), (7, 3)]), \
+             patch.object(checks, "resources", return_value={"CPU": 99}), \
+             patch.object(checks.time, "sleep", side_effect=[None, None, None, StopIteration]):
+            with self.assertRaises(StopIteration):
+                checks.monitor("90,90,85", agent.record)
+        self.assertEqual([json.loads(r[0])["k"] for r in common.db.execute(
+            "select body from queue order by id")], ["health", "resource"])
+
+    def test_concurrent_webhook_retries(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        url = "/coolify/" + self.change("newHook")["secret"]
+        with common.db:
+            common.put("chat", "55")
+        server = hub.BoundedServer(("127.0.0.1", 0), hub.Web)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def send(i):
+            c = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            try:
+                c.request("POST", url, json.dumps(dict(event="deployment_failed",
+                          application_uuid=str(i % 10), application_name="app", success=False)))
+                r = c.getresponse()
+                return r.status, json.loads(r.read())["accepted"]
+            finally:
+                c.close()
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            self.assertEqual(list(pool.map(send, range(40))), [(200, True)] * 40)
+        self.assertEqual(fleet.open_count(), 10)
+        self.assertEqual(common.db.execute("select count(*) from queue").fetchone()[0], 10)
+        self.assertEqual(common.db.execute("pragma integrity_check").fetchone()[0], "ok")

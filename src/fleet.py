@@ -146,6 +146,12 @@ def receive(data, note):
                    "image_exploited_problem", "task_disabled"):
         state = "bad"
 
+    if group == "volume_backup":
+        if data.get("upload_failed") is True:
+            state, event = "bad", "volume_backup_upload_failed"
+        elif event == "volume_backup_success" and data.get("warning"):
+            state, event = "notice", "volume_backup_warning"
+
     def field(*fields):
         for k in fields:
             v = data.get(k)
@@ -158,11 +164,18 @@ def receive(data, note):
     ident = field("task_uuid", "application_uuid", "database_uuid", "resource_uuid", "uuid")
     context = [field("project"), field("environment"), field("server_name")]
     if group == "volume_backup":
-        context.append(field("storage"))
+        storage = field("storage")
+        context.append(storage)
+        # Separate volumes of one resource. A backup UUID alone does not identify
+        # which resource/storage pair was previously reported as failed.
+        if ident and storage:
+            ident = [ident, storage]
     if group in ("server", "docker_cleanup", "high_disk_usage", "server_ssh_host_key_changed"):
         ident = field("server_uuid") or ident
     pr = field("pull_request_id")
     label = " · ".join(dict.fromkeys(filter(None, [GROUPS[group], *context, name, "PR "+pr if pr else ""])))
+    if group == "volume_backup" and event == "volume_backup_recovered" and not (ident or name):
+        label += " · Kiểm tra volume và đóng thủ công"
     if not (ident or name):
         state = "notice"
     ref = digest(json.dumps([group, ident or [field("server_uuid"), *context, name], pr]))

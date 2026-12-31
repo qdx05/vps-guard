@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 import urllib.request as req
 from datetime import datetime, timedelta, timezone
 
-VERSION = "3.0"
+VERSION = "3.0.1"
 BATCH_LIMIT = 32
 MAX_BODY = 32768
 env = os.environ

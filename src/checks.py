@@ -44,16 +44,32 @@ def sample(values, limits, streak, record):
 
 
 def monitor(config, record):
-    limits = dict(zip(("CPU", "RAM", "Disk"), map(int, config.split(",")), strict=True))
-    if not all(10 <= n <= 100 for n in limits.values()):
-        raise ValueError("VG_LIMITS needs CPU,RAM,Disk percentages")
+    try:
+        limits = dict(zip(("CPU", "RAM", "Disk"), map(int, config.split(",")), strict=True))
+        if not all(10 <= n <= 100 for n in limits.values()):
+            raise ValueError()
+    except ValueError:
+        msg = "Tạm tắt đo tài nguyên. VG_LIMITS cần 3 số từ 10 đến 100, ví dụ 90,90,85."
+        print(msg, flush=True)
+        with common.lock, common.db:
+            record("health", info=msg)
+        return
     streak = {}
-    previous = cpu()
+    previous = None
     while True:
+        try:
+            current = cpu()
+            values = resources(previous, current) if previous else {}
+        except (OSError, KeyError, ValueError, IndexError, ZeroDivisionError):
+            previous = None
+            streak.clear()
+            with common.lock, common.db:
+                record("health", info="Không đọc được tài nguyên. Kiểm tra /proc, /logs và /state.")
+        else:
+            if values:
+                sample(values, limits, streak, record)
+            previous = current
         time.sleep(60)
-        current = cpu()
-        sample(resources(previous, current), limits, streak, record)
-        previous = current
 
 
 def probe(host):
@@ -76,7 +92,7 @@ def probe(host):
         with common.tls_context().wrap_socket(sock, server_hostname=host) as tls:
             remaining = ssl.cert_time_to_seconds(tls.getpeercert()["notAfter"]) - time.time()
             tls.sendall(("HEAD / HTTP/1.1\r\nHost: " + host +
-                         "\r\nUser-Agent: VPS-Guard/3.0\r\nConnection: close\r\n\r\n").encode())
+                         "\r\nUser-Agent: VPS-Guard/" + common.VERSION + "\r\nConnection: close\r\n\r\n").encode())
             with http.client.HTTPResponse(tls) as response:
                 response.begin()
                 return response.status, int(remaining // 86400)
@@ -110,7 +126,11 @@ def websites(config, note):
     hosts = list(dict.fromkeys(x.strip().lower() for x in config.split(",")))
     if len(hosts) > 10 or not all(len(h) <= 253 and re.fullmatch(
             r"(?:[a-z0-9][a-z0-9-]{0,62}\.)+[a-z]{2,63}", h) for h in hosts):
-        raise ValueError("VG_SITES requires up to ten public hostnames")
+        msg = "Tạm tắt kiểm tra website. VG_SITES cần 1–10 tên miền, không kèm https:// hoặc đường dẫn."
+        print(msg, flush=True)
+        with common.lock, common.db:
+            note(msg)
+        return
     while True:
         for host in hosts:
             site(host, note)

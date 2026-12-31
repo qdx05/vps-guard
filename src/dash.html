@@ -1304,8 +1304,9 @@
               const compose="services:\n  agent:\n    image: ghcr.io/qdx05/vps-guard:main\n    restart: unless-stopped\n    read_only: true\n    cap_drop: [ALL]\n    cap_add: [CHOWN, SETUID, SETGID]\n    security_opt: [\"no-new-privileges:true\"]\n    pids_limit: 64\n    mem_limit: 96m\n    cpus: 0.25\n    environment:\n      VG_LIMITS: \"${VG_LIMITS:-}\"\n      VG_NODE: \"dev-vm\"\n      VG_KEY: ${VG_KEY}\n      VG_JOURNAL_GID: \"999\"\n      VG_HUB: \"${VG_HUB}\"\n      VG_TRUST: ${VG_TRUST:-}\n      VG_SCAN_LIMIT: \"${VG_SCAN_LIMIT:-5}\"\n      VG_SCAN_HOURS: \"${VG_SCAN_HOURS:-6}\"\n    volumes:\n      - /data/security-monitor/push-lite/agent:/state\n      - /etc/machine-id:/machine:ro\n      - /etc/passwd:/host-passwd:ro\n      - /var/log:/logs:ro\n";
               copyField("Compose",compose.replace("dev-vm",name).replace('"999"','"'+gid+'"'),7);
             }
-            copyField("biến môi trường","VG_KEY="+d.secret+"\nVG_HUB="+location.origin,4);
-            if (!fresh) add(box,"small","Nếu Compose dùng VG_LOCAL, VG_QDX hoặc VG_DEV, cập nhật giá trị biến tương ứng cho Agent. Hub ưu tiên khóa mới trong /state.");
+            const variable = new Map([["oracle-main","VG_LOCAL"],["quynhdx","VG_QDX"],["dev-vm","VG_DEV"]]).get(name) || "VG_KEY";
+            copyField("biến môi trường",variable+"="+d.secret+(fresh?"\nVG_HUB="+location.origin:""),fresh?4:3);
+            if (!fresh) add(box,"small","Theo Compose mặc định, thay "+variable+" trên Agent. Giữ nguyên VG_HUB và volume. Hub ưu tiên khóa mới trong /state.");
             modal.scrollTop=0;
             fleetView();
           });
@@ -1380,7 +1381,8 @@
           for (const [t,label,event] of d.history) {
             const row=add(events,"div","","line row");
             add(row,"b",label);
-            add(row,"small",fmt(t,true)+" · "+event);
+            const title = {volume_backup_upload_failed:"Tải bản sao lưu lên thất bại",volume_backup_warning:"Có cảnh báo khi sao lưu"}[event];
+            add(row,"small",fmt(t,true)+" · "+(title || event));
           }
         } catch(e) {issue(e);}
       }
