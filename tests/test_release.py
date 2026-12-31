@@ -214,3 +214,55 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(common.valid_key(" " * 64))
         self.assertFalse(common.valid_key("x" * 32 + " "))
         self.assertTrue(common.valid_key("c" * 64))
+
+    def test_retention_boundary_and_trigger(self):
+        cutoff = self.now - 30 * 86400
+        db = common.db
+        with db, patch.object(time, "time", return_value=self.now):
+            for i, t in enumerate([cutoff - 1, cutoff, cutoff + 1, self.now]):
+                db.execute(
+                    "insert into alerts values(?,?,'dev-vm','login','','')", (str(i), t)
+                )
+                db.execute("insert into reviewed values(?,?)", (str(i), self.now))
+                db.execute("insert into local_log values(?,?)", (t, "fixture"))
+            common.put("clean", str(self.now - 3600))
+            common.clean()
+            self.assertEqual(db.execute("select count(*) from alerts").fetchone()[0], 4)
+        with db, patch.object(time, "time", return_value=self.now + 1):
+            hub.save(
+                dict(
+                    n="dev-vm",
+                    t=self.now,
+                    k="ban",
+                    ip="192.0.2.1",
+                    info="sshd",
+                    id="a" * 32,
+                )
+            )
+            self.assertEqual(db.execute("select count(*) from alerts").fetchone()[0], 3)
+            self.assertEqual(
+                db.execute("select count(*) from local_log").fetchone()[0], 2
+            )
+            self.assertEqual(
+                db.execute("select id from reviewed order by id").fetchall(),
+                [("2",), ("3",)],
+            )
+
+    def test_bounded_audit_and_agent_history(self):
+        fp = "SHA256:" + "a" * 43
+        with common.db, patch.object(agent, "TRUST", {"root@192.0.2.1@" + fp}):
+            for i in range(510):
+                admin.audit(f"test {i}")
+            for i in range(1003):
+                agent.ssh(
+                    "Accepted publickey for root from 192.0.2.1 port 22 ssh2: ED25519 "
+                    + fp,
+                    self.now - i,
+                    agent.record,
+                )
+        self.assertEqual(
+            common.db.execute("select count(*) from audit").fetchone()[0], 500
+        )
+        self.assertEqual(
+            common.db.execute("select count(*) from local_log").fetchone()[0], 1000
+        )

@@ -4,7 +4,7 @@ Gói mã nguồn đầy đủ. Bản đóng gói dựa trên qdx05/vps-guard com
 
 ## Trạng thái kiểm tra
 
-Nhánh review/vps-guard-2 dùng để kiểm thử mã nguồn. Workflow verify chỉ đọc repo, cài thư viện có kiểm tra SHA-256 và chạy test. Không publish image. Merge vào main sẽ kích hoạt publish, chỉ merge sau khi duyệt phát hành. Xem [kết quả kiểm thử](REVIEW.md).
+Nhánh review/vps-guard-2 dùng để kiểm thử mã nguồn. Workflow verify mặc định kiểm thử trên hai kiến trúc. Riêng commit có tiền tố [build-rc1] trên nhánh này sẽ dựng thử, chạy kiểm tra rồi chỉ xuất bản tag v2.0-rc1 nếu chưa tồn tại. Xem kết quả pull cho cả hai máy trước khi dùng tag này. Merge vào main sẽ kích hoạt publish, chỉ merge sau khi duyệt phát hành. Xem [kết quả kiểm thử](REVIEW.md).
 
 ## Nâng cấp sau khi duyệt phát hành
 
@@ -66,3 +66,18 @@ python3 -B tools/benchmark.py . 30000
 ```
 
 Uvicorn chỉ nạp khi chạy Hub. Dockerfile cài wheel thuần Python trên kiến trúc máy dựng để không phải chạy lệnh ARM64 trên runner AMD64. Không chạy nhiều worker Hub trên một volume. Khi xoay Fail2ban, Agent đọc nốt phần còn lại nếu tệp .1 chưa nén và đúng inode. Không thể đảm bảo đọc lại đoạn đã bị xóa, nén hoặc xoay nhiều lần.
+
+
+## Dọn lịch sử
+
+Hub dọn những cảnh báo có thời gian sự kiện cũ hơn 30 ngày khi nhận sự kiện hợp lệ, nếu đã quá một giờ từ lần dọn trước. Cơ chế này không đặt lịch gọi API. Nếu hoàn toàn im lặng, bản ghi cũ có thể còn trong SQLite tới lần xử lý tiếp theo. Không đặt trần số cảnh báo trong 30 ngày. Các trang đã giải phóng được SQLite tái sử dụng. Nhật ký quản trị giữ tối đa 500 bản ghi. Lịch sử đăng nhập được Agent lọc tại chỗ giữ tối đa 1.000 bản ghi và dọn bản ghi cũ hơn 30 ngày. Mỗi hàng đợi tối đa 5.000 tin chưa gửi. Những giới hạn này không thay đổi log SSH, Fail2ban, Docker hoặc tin đã gửi trên Telegram.
+
+Nếu muốn giới hạn riêng log stdout/stderr của Docker, đặt khối sau trong mỗi service hub và agent, cùng cấp với image. Ví dụ này áp dụng cho json-file, giữ tối đa ba file khoảng 10 MiB mỗi file. Kiểm tra driver hiện dùng trước khi đổi rồi tạo lại container để áp dụng.
+
+```yaml
+logging:
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+```

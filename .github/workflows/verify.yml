@@ -1,4 +1,4 @@
-name: Verify VPS Guard without building images
+name: Verify VPS Guard and conditionally publish RC1
 on:
   push:
     branches: ['review/vps-guard-2']
@@ -36,3 +36,80 @@ jobs:
           set -euo pipefail
           source "$RUNNER_TEMP/guard/bin/activate"
           bash tools/check_runtime.sh
+  native:
+    if: github.repository == 'qdx05/vps-guard' && startsWith(github.event.head_commit.message, '[build-rc1]')
+    needs: verify
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test local image
+        run: |
+          set -euo pipefail
+          docker build -t guard-native:rc1 .
+          bash tools/check_image.sh guard-native:rc1
+
+  rc:
+    needs: native
+    if: github.repository == 'qdx05/vps-guard' && github.ref == 'refs/heads/review/vps-guard-2' && startsWith(github.event.head_commit.message, '[build-rc1]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - id: publish
+        name: Publish isolated RC tag only
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ghcr.io/qdx05/vps-guard
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          if docker buildx imagetools inspect "$IMAGE:v2.0-rc1" >/dev/null 2>&1; then
+            echo "Tag already exists. Skipping replacement."
+            exit 1
+          fi
+          docker buildx create --name guard --driver docker-container --use
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --metadata-file "$RUNNER_TEMP/meta.json" --tag "$IMAGE:v2.0-rc1" --push .
+          digest=$(jq -er '.["containerimage.digest"]' "$RUNNER_TEMP/meta.json")
+          docker buildx imagetools inspect "$IMAGE@$digest" --raw > "$RUNNER_TEMP/manifest.json"
+          jq -e '([.manifests[].platform|select(.os=="linux")|.architecture]|unique)==["amd64","arm64"]' "$RUNNER_TEMP/manifest.json"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "RC1: $IMAGE@$digest" >> "$GITHUB_STEP_SUMMARY"
+          echo "RC1: $IMAGE@$digest"
+
+  pull:
+    needs: rc
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Confirm anonymous pull, digest and smoke tests
+        env:
+          DIGEST: ${{ needs.rc.outputs.digest }}
+          IMAGE: ghcr.io/qdx05/vps-guard
+        run: |
+          set -euo pipefail
+          docker pull "$IMAGE:v2.0-rc1"
+          docker image inspect "$IMAGE:v2.0-rc1" --format '{{json .RepoDigests}}' | jq -e --arg ref "$IMAGE@$DIGEST" 'index($ref) != null'
+          test "$(docker image inspect "$IMAGE:v2.0-rc1" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$GITHUB_SHA"
+          bash tools/check_image.sh "$IMAGE@$DIGEST"
