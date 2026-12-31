@@ -14,6 +14,11 @@ from common import NODE, clean, env, get, lock, post, put, queue, sendloop, star
 
 URL = env["VG_HUB"].rstrip("/")
 KEY = env["VG_KEY"]
+LIMIT = int(env.get("VG_SCAN_LIMIT") or "5")
+WINDOW = int(env.get("VG_SCAN_HOURS") or "6")
+if not (2 <= LIMIT <= 100 and 1 <= WINDOW <= 6):
+    raise ValueError("VG_SCAN_LIMIT 2..100, VG_SCAN_HOURS 1..6")
+SPAN = WINDOW * 3600
 TRUST = set(x.strip() for x in env.get("VG_TRUST", "").split(",") if x.strip())
 if (
     not (
@@ -32,38 +37,42 @@ def deliver(event):
 
 
 def event(k, ip="", info="", t=None):
-    t = t or int(time.time())
     with lock, common.db:
-        clean()
-        if k == "fail":
-            if common.db.execute(
-                "select 1 from cooldown where k=? and t>?", ("scan" + ip, t - 21600)
-            ).fetchone():
-                return
-            common.db.execute("insert into fail values(?,?)", (ip, t))
-            if (
-                common.db.execute(
-                    "select count(*) from fail where ip=? and t between ? and ?",
-                    (ip, t - 21600, t),
-                ).fetchone()[0]
-                < 5
-            ):
-                return
-            common.db.execute("delete from fail where ip=?", (ip,))
-            k = "scan"
-            info = "5 dòng lỗi trong 6 giờ"
-        if k in ("scan", "ban", "health", "file"):
-            tag = k + ip + ("" if ip else info)
-            ttl = 21600 if k == "scan" else (60 if k == "file" else 3600)
-            if common.db.execute(
-                "select 1 from cooldown where k=? and t>?", (tag, t - ttl)
-            ).fetchone():
-                return
-            common.db.execute("insert or replace into cooldown values(?,?)", (tag, t))
-        queue(dict(id=secrets.token_hex(16), n=NODE, t=t, k=k, ip=ip, info=info[:240]))
+        record(k, ip, info, t)
 
 
-def ssh(s, t):
+def record(k, ip="", info="", t=None):
+    t = t or int(time.time())
+    clean()
+    if k == "fail":
+        if common.db.execute(
+            "select 1 from cooldown where k=? and t>?", ("scan" + ip, t - SPAN)
+        ).fetchone():
+            return
+        common.db.execute("insert into fail values(?,?)", (ip, t))
+        if (
+            common.db.execute(
+                "select count(*) from fail where ip=? and t between ? and ?",
+                (ip, t - SPAN, t),
+            ).fetchone()[0]
+            < LIMIT
+        ):
+            return
+        common.db.execute("delete from fail where ip=?", (ip,))
+        k = "scan"
+        info = f"{LIMIT} dòng lỗi trong {WINDOW} giờ"
+    if k in ("scan", "ban", "health", "file"):
+        tag = k + ip + ("" if ip else info)
+        ttl = SPAN if k == "scan" else (60 if k == "file" else 3600)
+        if common.db.execute(
+            "select 1 from cooldown where k=? and t>?", (tag, t - ttl)
+        ).fetchone():
+            return
+        common.db.execute("insert or replace into cooldown values(?,?)", (tag, t))
+    queue(dict(id=secrets.token_hex(16), n=NODE, t=t, k=k, ip=ip, info=info[:240]))
+
+
+def ssh(s, t, emit=event):
     m = re.match(
         r"^(Accepted|Failed) (\S+) for (?:invalid user )?(\S+) from (\S+) port ", s
     )
@@ -80,17 +89,41 @@ def ssh(s, t):
     except ValueError:
         return
     if status == "Failed":
-        event("fail", ip, t=t)
+        emit("fail", ip, t=t)
         return
     match = re.search(r"SHA256:[A-Za-z0-9+/]{43}=?", s[m.end() :])
     fp = match[0] if match else ""
     if method == "publickey" and fp and user + "@" + ip + "@" + fp in TRUST:
+        with lock:
+            local = not common.db.in_transaction
+            clean()
+            common.db.execute(
+                "insert into local_log values(?,?)", (t, user + "@" + ip + "@" + fp)
+            )
+            common.db.execute(
+                "delete from local_log where rowid <= (select max(rowid)-1000 from local_log)"
+            )
+            if local:
+                common.db.commit()
         return
-    event("login", ip, user + " · " + method + " " + fp, t)
+    emit("login", ip, user + " · " + method + " " + fp, t)
+
+
+def process_batch(rows):
+    """Commit events and the last cursor together, never wait for a full batch."""
+    if not rows:
+        return
+    with lock, common.db:
+        for message, timestamp, _ in rows:
+            if message:
+                ssh(message, timestamp, record)
+        put("cur", rows[-1][2])
 
 
 def journal(folder):
     lib = c.CDLL("libsystemd.so.0")
+    libc = c.CDLL(None)
+    libc.free.restype = None
     j = c.c_void_p()
 
     def ck(x):
@@ -115,24 +148,30 @@ def journal(folder):
             ck(lib.sd_journal_previous(j))
         print("SSH journal OK", NODE, flush=True)
         while True:
+            rows = []
             while ck(lib.sd_journal_next(j)):
                 data = c.c_void_p()
                 size = c.c_size_t()
                 ts = c.c_uint64()
+                message = None
                 if (
                     lib.sd_journal_get_data(j, b"MESSAGE", c.byref(data), c.byref(size))
                     >= 0
                 ):
                     ck(lib.sd_journal_get_realtime_usec(j, c.byref(ts)))
-                    ssh(
-                        c.string_at(data, size.value)[8:].decode("utf8", "replace"),
-                        ts.value // 1000000,
+                    message = c.string_at(data, size.value)[8:].decode(
+                        "utf8", "replace"
                     )
                 cur = c.c_void_p()
                 ck(lib.sd_journal_get_cursor(j, c.byref(cur)))
-                with lock, common.db:
-                    put("cur", c.string_at(cur).decode())
-                c.CDLL(None).free(cur)
+                try:
+                    rows.append((message, ts.value // 1000000, c.string_at(cur).decode()))
+                finally:
+                    libc.free(cur)
+                if len(rows) >= 64:
+                    process_batch(rows)
+                    rows.clear()
+            process_batch(rows)
             ck(lib.sd_journal_wait(j, c.c_uint64(2**64 - 1)))
     finally:
         lib.sd_journal_close(j)
@@ -142,6 +181,8 @@ def watch(folder, fn, only=""):
     libc = c.CDLL(None, use_errno=True)
     fd = libc.inotify_init1(os.O_CLOEXEC)
     if fd < 0 or libc.inotify_add_watch(fd, os.fsencode(folder), 0xFCE) < 0:
+        if fd >= 0:
+            os.close(fd)
         event("health", info="Không theo dõi được " + folder)
         return
     fn()
@@ -155,8 +196,11 @@ def watch(folder, fn, only=""):
             name = data[pos : pos + length].split(b"\0")[0].decode(errors="ignore")
             pos += length
             if mask & 0x8000:
+                os.close(fd)
                 event("health", info="Mất theo dõi " + folder)
                 return
+            if mask & 0x4000:
+                event("health", info="Tràn hàng chờ inotify: " + folder)
             if not only or name == only or mask & 0x4000:
                 changed = True
         if changed:
@@ -181,13 +225,28 @@ def bans(logdir="/logs"):
         with f:
             st = os.fstat(f.fileno())
             if first:
+                # On first install do not replay all historical bans. Resume a
+                # known file across restarts, with a reset on rotation/truncate.
+                with lock:
+                    prev = get("ban_cursor")
                 offset = st.st_size
+                if prev:
+                    old_ino, old_offset = map(int, prev.split(":"))
+                    offset = (
+                        old_offset
+                        if old_ino == st.st_ino and old_offset <= st.st_size
+                        else 0
+                    )
                 first = False
                 print("Fail2ban log OK", flush=True)
             elif st.st_ino != ino or st.st_size < offset:
                 offset = 0
             ino = st.st_ino
             f.seek(offset)
+            with lock, common.db:
+                cursor = f"{ino}:{offset}"
+                if get("ban_cursor") != cursor:
+                    put("ban_cursor", cursor)
             while True:
                 line = f.readline(65536)
                 if not line or not line.endswith(b"\n") and len(line) < 65536:
@@ -199,7 +258,13 @@ def bans(logdir="/logs"):
                         ip = str(ipaddress.ip_address(m[1].decode()))
                     except ValueError:
                         continue
-                    event("ban", ip, "sshd")
+                    with lock, common.db:
+                        record("ban", ip, "sshd")
+                        put("ban_cursor", f"{ino}:{offset}")
+            with lock, common.db:
+                cursor = f"{ino}:{offset}"
+                if get("ban_cursor") != cursor:
+                    put("ban_cursor", cursor)
 
     watch(logdir, check, "fail2ban.log")
 
@@ -208,14 +273,22 @@ def filewatch(p):
     def check():
         try:
             with open(p, "rb") as f:
+                if not os.fstat(f.fileno()).st_nlink:
+                    event(
+                        "health",
+                        info="Tệp được mount đã bị thay thế, cần tạo lại Agent: "
+                        + path.basename(p),
+                    )
+                    return
                 h = hashlib.sha256(f.read(1048576)).hexdigest()
         except OSError:
+            event("health", info="Không đọc được " + path.basename(p))
             h = "missing"
         with lock, common.db:
             old = get(p)
             put(p, h)
             if old and old != h:
-                event("file", info=path.basename(p) + " thay đổi")
+                record("file", info=path.basename(p) + " thay đổi")
 
     watch(p, check)
 
@@ -226,7 +299,8 @@ def run():
     for p in ["/host-passwd"] + glob.glob("/keys/*"):
         if path.isfile(p):
             start(lambda p=p: filewatch(p))
-    folder = "/logs/journal/" + open("/machine").read().strip()
+    with open("/machine") as machine:
+        folder = "/logs/journal/" + machine.read().strip()
     if not any(os.access(p, os.R_OK) for p in glob.glob(folder + "/*.journal")):
         event("health", info="Không đọc được SSH journal, kiểm tra GID và volume")
         raise RuntimeError(

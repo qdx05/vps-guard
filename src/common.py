@@ -13,8 +13,9 @@ state = "/state"
 
 def bootstrap():
     os.umask(0o077)
-    if not any(line.split()[4] == state for line in open("/proc/self/mountinfo")):
-        raise RuntimeError("Missing /state bind mount")
+    with open("/proc/self/mountinfo") as mounts:
+        if not any(line.split()[4] == state for line in mounts):
+            raise RuntimeError("Missing /state bind mount")
     if os.geteuid() == 0:
         # Only the private bind directory; no recursive changes.
         if os.stat(state).st_uid == 0:
@@ -34,13 +35,23 @@ def init():
     db.executescript("""
     PRAGMA journal_mode=WAL;
     PRAGMA synchronous=NORMAL;
+    PRAGMA busy_timeout=3000;
+    PRAGMA journal_size_limit=4194304;
     PRAGMA cache_size=-1024;
     CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY,v TEXT);
     CREATE TABLE IF NOT EXISTS alerts(id TEXT PRIMARY KEY,t INTEGER,n TEXT,k TEXT,ip TEXT,info TEXT);
     CREATE INDEX IF NOT EXISTS recent ON alerts(t);
+    CREATE INDEX IF NOT EXISTS by_node ON alerts(n,t);
+    CREATE INDEX IF NOT EXISTS by_kind ON alerts(k,t);
+    CREATE INDEX IF NOT EXISTS node_kind_time ON alerts(n,k,t);
+    CREATE TABLE IF NOT EXISTS trust(id INTEGER PRIMARY KEY AUTOINCREMENT,node TEXT,identity TEXT,name TEXT,created INTEGER,expires INTEGER, UNIQUE(node,identity));
+    CREATE TABLE IF NOT EXISTS reviewed(id TEXT PRIMARY KEY,t INTEGER);
+    CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT,t INTEGER,info TEXT);
+    CREATE TABLE IF NOT EXISTS local_log(t INTEGER,identity TEXT);
     CREATE TABLE IF NOT EXISTS queue(id INTEGER PRIMARY KEY AUTOINCREMENT,body TEXT);
     CREATE TABLE IF NOT EXISTS fail(ip TEXT,t INTEGER);
     CREATE INDEX IF NOT EXISTS failed ON fail(ip,t);
+    CREATE INDEX IF NOT EXISTS fail_time ON fail(t);
     CREATE TABLE IF NOT EXISTS cooldown(k TEXT PRIMARY KEY,t INTEGER);
     """)
 
@@ -71,7 +82,11 @@ def put(k, v):
 
 def queue(data):
     db.execute("insert into queue(body) values(?)", (json.dumps(data),))
-    db.execute("delete from queue where id<=(select max(id)-5000 from queue)")
+    removed = db.execute(
+        "delete from queue where id<=(select max(id)-5000 from queue)"
+    ).rowcount
+    if removed:
+        put("dropped", str(int(get("dropped", "0")) + removed))
     wake.set()
 
 
@@ -98,11 +113,22 @@ def sendloop(deliver):
                 delay,
                 flush=True,
             )
+            with lock, db:
+                put(
+                    "failure",
+                    stamp(time.time())
+                    + " · "
+                    + type(exc).__name__
+                    + " "
+                    + str(getattr(exc, "code", "")),
+                )
             time.sleep(delay)
             delay = min(1800, delay * 2)
             continue
         delay = 5
         with lock, db:
+            if get("failure"):
+                put("failure", "")
             db.execute("delete from queue where id=?", (item[0],))
         if not NODE:
             time.sleep(1.1)
@@ -131,6 +157,8 @@ def clean():
         db.execute("delete from alerts where t<?", (now - 2592000,))
         db.execute("delete from fail where t<?", (now - 21600,))
         db.execute("delete from cooldown where t<?", (now - 86400,))
+        db.execute("delete from reviewed where id not in (select id from alerts)")
+        db.execute("delete from local_log where t<?", (now - 2592000,))
         put("clean", str(now))
 
 

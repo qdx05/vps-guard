@@ -1,34 +1,50 @@
-# VPS Guard · GHCR
+# VPS Guard 2.0 | Oracle, quynhdx và dev-vm
 
-Dashboard và cảnh báo Telegram cho Oracle ARM64 cùng hai VPS AMD64. Cùng một image, chọn vai trò bằng VG_NODE. Không có heartbeat, polling Telegram, cron hoặc tự làm mới trang. Mở dashboard và bấm Làm mới để xem dữ liệu. Kết nối SSH lạ, 5 dòng lỗi từ một IP trong 6 giờ, Fail2ban Ban và thay đổi tệp được theo dõi sẽ tạo sự kiện. Không có thông báo không có nghĩa máy đang online.
+Dashboard và cảnh báo Telegram cho ba máy Ubuntu. Hub và Agent dùng chung image GHCR. Agent chỉ gửi sự kiện cần xử lý, không gửi heartbeat. Dashboard cập nhật khi mở hoặc khi bạn thao tác.
 
-## Dùng trực tiếp repo trong Coolify
+## Nâng cấp từ bản đang chạy
 
-Tải VPS-Guard-Git.html và mở trên máy của bạn. Trong Coolify tạo ba ứng dụng Private Repository (GitHub App) từ qdx05/vps-guard, nhánh main, Docker Compose, Base Directory /. Mỗi máy chọn đúng Docker Compose Location trong bảng. Cách này chỉ cần Coolify đọc được mã nguồn. Docker dựng image trên máy đích bằng Dockerfile, không cần đăng nhập GHCR. Dùng các biến VG_* ở runtime, tắt Build Variable cho secret. Thiết lập DNS và dùng bot Telegram riêng như hướng dẫn bên dưới. Chỉ chọn một cách triển khai trên mỗi máy.
+1. Ghi lại digest hoặc tag của bản đang chạy và lưu bản sao an toàn của cấu hình Coolify. Sao lưu SQLite của từng container bằng SQLite Backup API hoặc dừng dịch vụ trong khoảng bảo trì rồi chép cả thư mục dữ liệu, kể cả WAL. Cất bản sao ở nơi riêng tư vì có dữ liệu SSH, webhook và khóa TOTP nếu bật. Không xóa volume khi deploy.
+2. Trên Oracle, VG_PASSWORD cần ít nhất 24 ký tự và khác khóa máy. VG_LOCAL, VG_QDX, VG_DEV phải khác nhau, mỗi khóa tối thiểu 32 ký tự. Nếu các giá trị đã đạt yêu cầu, giữ nguyên. Kiểm tra VG_DOMAIN=guard.vmmo.tech, không có giao thức, đường dẫn hoặc cổng. Giao diện dùng HTTPS tại đúng tên miền này. Nếu đã đổi domain, nhập tên miền thực tế. Tránh bật bộ sửa JavaScript Cloudflare trên tên miền này vì trang dùng CSP theo hash.
+3. Chọn lần chạy Publish VPS Guard trên nhánh main đã hoàn thành cả bước kiểm tra manifest cho ARM64 và AMD64. Kiểm tra SHA commit trước khi đổi phiên bản trên Coolify.
+4. Trong Coolify dùng ghcr.io/qdx05/vps-guard:sha-<SHA commit 40 ký tự vừa build> hoặc kéo lại :main. Với bản ghim, dùng SHA đầy đủ của commit main mà Actions thực sự build.
+5. Giữ Compose và Environment Variables sẵn có nếu dùng ngưỡng mặc định. Nâng Oracle (Hub + Agent) trước. Kiểm tra Hub listening on 9187, SSH journal OK, Fail2ban log OK. Mở https://guard.vmmo.tech, dùng mật khẩu VG_PASSWORD và để trống mã khi chưa bật 2FA. Phiên Basic Auth cũ không còn dùng. Nếu chưa thấy trang mới, kiểm tra tag image và cache proxy.
+6. Xem lịch sử, vào Telegram → Gửi tin thử, mở một phiên SSH mới từ nguồn chưa thêm vào danh sách. Kiểm tra cả thời gian và tên máy. Sau đó cập nhật quynhdx và dev-vm. Nếu chỉ cần chỉnh ngưỡng thì thêm hai dòng environment cho Agent như trong compose/*.yaml. Agent cũ và mới dùng cùng định dạng /ingest.
+7. Chỉ bật 2FA sau khi kiểm tra HTTPS và đồng hồ máy chủ. Giữ quyền truy cập Coolify và console để khôi phục.
 
-| Máy | Docker Compose Location | Vai trò |
-| --- | --- | --- |
-| Oracle | /compose.oracle.yaml | Hub và Agent |
-| quynhdx | /compose.quynhdx.yaml | Agent |
-| dev-vm | /compose.dev-vm.yaml | Agent |
+### Quay lại
 
-## Cách dùng image dựng sẵn trên GHCR
+Dùng image đã ghim trước đó và redeploy. Bản cũ không thực thi 2FA và quy tắc Hub mới, cần hạn chế truy cập Dashboard khi quay về bản cũ. Bản mới chỉ thêm bảng và chỉ mục. Nếu cần phục hồi nguyên trạng, dừng container, khôi phục bản sao trước nâng cấp vào đúng đường dẫn, đúng chủ sở hữu rồi khởi động lại. Khôi phục bản sao cũ sẽ làm mất các bản ghi phát sinh sau thời điểm sao lưu.
 
-Mở Actions → Publish VPS Guard và kiểm tra lần chạy cho phiên bản mã nguồn đã thành công. Workflow đẩy ghcr.io/qdx05/vps-guard:main và tag sha-<commit> cho linux/arm64 và linux/amd64. Có thể chạy thủ công trên main. Chỉ dùng VPS-Guard-GHCR.html khi đã xác nhận image có sẵn.
+## Đăng nhập Coolify liên tục
 
-## Coolify với GHCR và cấu hình dùng chung
+Trên Oracle, có thể đối chiếu fingerprint của khóa Coolify bằng lệnh chỉ đọc sau. Phải kiểm tra khóa thật sự gắn với server trong Coolify và IP nguồn, không chỉ dựa vào tên root.
 
-1. Để image riêng tư, dùng tài khoản có quyền đọc package và token GitHub classic chỉ có read:packages. Đăng nhập ghcr.io trong Docker Registries trên từng server Coolify. Không đặt token GHCR trong Compose hay trong chat. Nếu package được chủ sở hữu chọn public thì bất kỳ ai cũng đọc được mã trong image.
-2. Trước khi deploy, kiểm tra /data đã mount trên từng VPS. Thư mục bind tự tạo ở /data/security-monitor/push-lite/hub và /data/security-monitor/push-lite/agent. Docker rootful và GID theo cấu hình máy đã xác minh. Chỉ bind thư mục state riêng. Tiến trình đổi chủ sở hữu thư mục mới và hạ quyền xuống UID 65532. Agent có quyền đọc các log mà nhóm adm và systemd-journal được đọc. Không dùng Docker socket. Giữ nguyên Docker data-root.
-3. Tạo ba service Docker Compose Empty. Dùng compose/oracle.yaml cho máy chính và hai file tương ứng cho máy phụ. Trỏ domain HTTPS tới service hub, port nội bộ 9187. Agent trên Oracle dùng DNS nội bộ hub. Agent máy phụ không cần domain. Nếu đã dùng bản nhúng Python, giữ nguyên các biến VG_* và volume, dừng bản cũ trước khi thay. Không chạy hai phiên cùng DB.
-4. Cài mới bằng trình tạo cấu hình offline đi kèm hoặc tự chọn bốn giá trị ngẫu nhiên khác nhau dài 64 ký tự hex cho VG_PASSWORD, VG_LOCAL, VG_QDX và VG_DEV. Hub cần cả bốn, VG_DOMAIN là hostname không có https://, VG_TOKEN là bot Telegram riêng. Máy quynhdx chỉ cần VG_QDX và VG_HUB=https://<domain>. Máy dev-vm chỉ cần VG_DEV và VG_HUB. VG_TRUST mặc định để trống. Chỉ thêm user@IP@SHA256:fingerprint đã đối chiếu, cách nhau bởi dấu phẩy.
-5. Đăng nhập bằng admin và VG_PASSWORD. Bấm Kết nối Telegram, đặt webhook của bot riêng, mở liên kết một lần trong 5 phút, bấm Start rồi Làm mới, Gửi tin thử. Bảo vệ trang quản trị qua HTTPS. Cần cho phép Telegram POST /telegram và hai VPS POST /ingest. Giữ header Authorization và X-Telegram-Bot-Api-Secret-Token. Kiểm tra thêm một phiên SSH hợp lệ trên từng VPS để xác nhận cả đường truyền.
-6. Khi cập nhật qua GHCR phải kéo lại image trước khi deploy hoặc chọn tag sha-<commit> cụ thể để cố định phiên bản. Sao lưu state khi các container dừng. Không đổi khóa khi chỉ thay image.
+    sudo find /data/coolify/ssh/keys -type f -exec ssh-keygen -lf {} \; 2>/dev/null | awk '{print $1,$2,$NF}'
 
-## Giới hạn
+Vào Tin cậy → Xem đăng nhập SSH → Chi tiết → Tin cậy đăng nhập này. Đối chiếu máy, IP, user và toàn bộ fingerprint. Đặt tên, chọn 1, 7, 30 hoặc 90 ngày và nhập lại mật khẩu. Sau đó mở Coolify để xác nhận lần khớp tiếp theo ghi SSH tin cậy, không gửi Telegram. Quy tắc không sửa quyền SSH và không hợp thức hóa các lần đăng nhập trước. Có thể thu hồi bất cứ lúc nào. Nếu cùng một khóa bị đánh cắp và được dùng từ đúng máy nguồn, quy tắc không phân biệt được người dùng.
 
-Chỉ theo dõi SSH journal bền vững, log Fail2ban ở /var/log/fail2ban.log và thay đổi nội dung của /etc/passwd qua bind file (có thể bỏ lỡ khi thay inode). Có thể bỏ lỡ lúc máy tắt hoặc mất log. Hàng đợi 5000 mục, gửi lại với thời gian chờ tăng dần. Kiểm tra log container nếu lỗi xác thực. Không sửa SSH, Fail2ban, firewall hay cấp quyền điều khiển từ Telegram. Không có GeoIP hay Docker Events trong bản này.
+- Quy tắc trên Hub có hiệu lực với bản ghi gửi tới Hub. Oracle gửi qua mạng Docker nội bộ. Máy phụ vẫn cần gửi bản ghi đăng nhập qua HTTPS để Hub xác định quy tắc.
+- Muốn lọc ngay tại nguồn, sao chép chuỗi user@IP@SHA256:... bên dưới quy tắc vào VG_TRUST của Agent trong Coolify. Dùng dấu phẩy cho nhiều chuỗi. Redeploy Agent. Cách này không gửi các lần khớp lên Hub. Quy tắc cục bộ không đồng bộ với Dashboard, không tự hết hạn, thu hồi bằng cách gỡ khỏi VG_TRUST và redeploy. Không dùng cả hai cách nếu muốn chỉ quản lý bằng Dashboard.
+- Tối đa 1.000 đăng nhập đã lọc tại nguồn nằm trong local_log ở Agent. Để xem 10 dòng gần nhất chạy trong Terminal container Agent. Dữ liệu chứa IP và fingerprint, không đăng công khai.
 
-## Kiểm thử
+    python3 -c 'import sqlite3; print(sqlite3.connect("file:/state/alerts.sqlite?mode=ro",uri=True).execute("select t, identity from local_log order by rowid desc limit 10").fetchall())'
 
-Dùng python3 -B -m unittest discover -s tests -v. Dockerfile không cần thực thi mã ARM trên runner x86 vì chỉ sao chép mã Python và dùng image nền đa kiến trúc. Cấu hình và secret chỉ cung cấp lúc chạy.
+## Bảo mật và vận hành
+
+- Bảo mật → Thiết lập 2FA. Nhập thủ công khóa Base32 vào Authenticator bằng chế độ theo thời gian, SHA-1, 6 chữ số, 30 giây. Xác nhận bằng mã hiện tại. Lưu mã khôi phục duy nhất trong trình quản lý mật khẩu. Trang kết thúc mọi phiên. Chờ mã tiếp theo trước khi đăng nhập lại. Không gửi seed, OTP hoặc mã khôi phục cho bất kỳ ai.
+- Khi mất điện thoại, đăng nhập bằng VG_PASSWORD và mã khôi phục thay OTP. Trong phiên khôi phục, tắt và bật lại 2FA ngay để tạo secret và mã khôi phục mới. Nếu không còn cả hai phương án, cần quản trị viên có quyền truy cập hệ thống phục hồi an toàn. Không có mã mặc định.
+- Phiên hết hạn sau 30 phút không gửi yêu cầu hoặc tối đa 8 giờ. Hub khởi động lại sẽ kết thúc các phiên. Tối đa 6 phiên. Giới hạn chung 10 lần thử sai trong 60 giây, có thể chặn nhầm người quản trị khi bị spam. Nên giới hạn tần suất /login tại proxy. Giữ /ingest và /telegram cho Agent và Telegram khi cấu hình bộ lọc truy cập.
+- Sau năm lần xác thực Dashboard thất bại trong một phút sẽ báo qua Telegram nếu đã ghép, tối đa một lần mỗi 15 phút. Hub lưu 500 thao tác quản trị và hiển thị 50 gần nhất. Chỉ có một tài khoản quản trị. SQLite chứa seed TOTP, cần bảo vệ thư mục và bản sao lưu.
+- Telegram → Ghép bot riêng nếu chưa có liên kết. Mở liên kết, nhấn Start rồi kiểm tra. Link tồn tại 5 phút. Ngắt liên kết xóa người nhận và tin chờ trên Hub, không xóa webhook phía Telegram. Dùng BotFather để thu hồi token nếu bị lộ. Không chuyển bot đang dùng cho ứng dụng khác. Có thể tùy chỉnh scan/ban theo máy. Đăng nhập lạ và lỗi hệ thống vẫn được báo. Tin /ssh và đăng nhập mới chỉ chứa dải mạng và 6 ký tự đầu fingerprint. Tin cũ và tin đã xếp hàng không được sửa hồi tố.
+- File CSV chứa thông tin đầy đủ, tối đa 1.000 kết quả mới nhất theo bộ lọc. Lưu ở nơi riêng tư. Thẻ tổng hợp áp dụng bộ lọc máy và thời gian. Nhật ký có thêm tìm kiếm, loại và trạng thái. Tổng sự kiện bao gồm SSH tin cậy được ghi tại Hub. Biểu đồ là số cảnh báo dò SSH, không phải số gói mạng hay số lần nhập mật khẩu.
+- Agent đọc systemd journal và inotify, không heartbeat, không polling bot. Mặc định VG_SCAN_LIMIT=5 (2–100) và VG_SCAN_HOURS=6 (1–6) trên từng Agent. Đếm dòng log cùng IP trong cửa sổ thời gian và giới hạn lặp trong cùng khoảng thời gian. Hàng chờ tối đa 5.000 tin mỗi container. Quá giới hạn sẽ loại bản ghi cũ. Khi lỗi thử lại từ 5 giây đến 30 phút. Lỗi kéo dài có thể giữ hàng chờ. Hub báo số tin Telegram chờ, không thấy hàng chờ nội bộ Agent. Dọn bản ghi quá 30 ngày khi có sự kiện, tối đa một lần mỗi giờ.
+- Bản này không xác nhận VPS online, không tự chặn IP, không mount docker.sock hoặc thư mục .ssh, không giám sát đầy đủ authorized_keys. Theo dõi /etc/passwd bị giới hạn khi host thay thế file bằng inode mới. Cần tạo lại Agent để cập nhật bind mount. Mount /var/log chỉ đọc nhưng cho phép xem nhiều log, chỉ sử dụng image đã kiểm tra. Thiết lập không thay thế kiểm toán bảo mật máy chủ.
+
+## Cài mới và kiểm thử
+
+Dockerfile và .dockerignore đặt ngay tại gốc. Workflow dành cho qdx05/vps-guard trên main, build linux/arm64 và linux/amd64. Với Coolify Docker Compose Empty dùng compose/oracle.yaml, compose/quynhdx.yaml và compose/dev-vm.yaml. Các file compose.*.yaml ở gốc chỉ dành cho build từ repo kèm Dockerfile. Hub gắn domain https://guard.vmmo.tech:9187 trong Coolify, truy cập HTTPS chuẩn không kèm cổng. Agent không cần domain. Giữ các đường dẫn /data/security-monitor/push-lite/hub và /data/security-monitor/push-lite/agent. Không dùng một thư mục chung cho hai vai trò.
+
+Oracle cần VG_PASSWORD, VG_LOCAL, VG_QDX, VG_DEV là 4 giá trị riêng (chạy openssl rand -hex 32 bốn lần tại máy riêng), VG_TOKEN của Telegram và VG_DOMAIN. Hai máy phụ dùng VG_HUB=https://guard.vmmo.tech và đúng VG_QDX hoặc VG_DEV tương ứng. Không đặt token Telegram trên Agent. GID journal 101 cho Oracle và 999 cho hai máy phụ theo lần kiểm tra trước. Kiểm tra lại nếu cài lại Ubuntu.
+
+Kiểm thử từ gốc repo bằng python3 -B -m unittest discover -s tests -v. API quản trị cũ dùng Basic Auth đã thay bằng POST /api cùng cookie phiên trên HTTPS và X-Guard. Tích hợp tự viết cần cập nhật. Không có thư viện frontend hoặc cơ sở dữ liệu bên ngoài. Agent xử lý tối đa 64 dòng journal đang có trong một giao dịch, ghi sự kiện và vị trí đọc cùng lúc. Không chờ đủ 64 dòng. Hub dùng chỉ mục theo máy, loại và thời gian. API nén gzip phản hồi lớn khi trình duyệt hỗ trợ.

@@ -1,31 +1,1463 @@
-<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VPS Guard</title>
-<style>
-*{box-sizing:border-box}body{margin:auto;max-width:1150px;background:#0d1821;color:#eef5fb;padding:4vw;font:15px system-ui}header,nav,aside{display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between}strong{color:#5de8bd;letter-spacing:2px}span,small,p{color:#a8bfce}h1{font-size:28px;letter-spacing:-1px}h2{font-size:18px}button,select,input,a{font:inherit;padding:10px;border-radius:8px;background:#1b3140;color:white;border:1px solid #324859;cursor:pointer}button:first-child,a{background:#77ebc7;color:#092323;font-weight:650;text-decoration:none}section,article{background:#132532;border:1px solid #2c414f;padding:16px;border-radius:12px;margin:16px 0}aside{justify-content:flex-start}#cards{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}article{margin:0}b{display:block;font-size:25px;margin-top:5px}table{border-collapse:collapse;white-space:nowrap;text-align:left;width:100%;font-size:14px}th,td{border-bottom:1px solid #304450;padding:12px 14px}td:nth-child(3){color:#77ebc7}td:last-child{white-space:normal;min-width:200px;overflow-wrap:anywhere}.scroll{overflow:auto}#note{color:#ffcc88}#nodes{font-size:13px}#nodes span{padding:7px;background:#142734;border-radius:7px}button:disabled{opacity:.6}@media(max-width:700px){#cards{grid-template-columns:1fr 1fr}article{padding:10px}h1{margin-bottom:4px}}
-#bars{display:flex;align-items:end;gap:5px;height:76px;margin:8px 0}#bars i{flex:1;min-height:3px;border-radius:4px 4px 0 0;background:#66dabe}</style>
-<header><strong>◈ VPS GUARD</strong><small id="clock"></small></header>
-<nav><h1>Cảnh báo bảo mật</h1><aside><button id="refresh">Làm mới</button><select id="host"><option value="">Cả 3 VPS</option><option>oracle-main</option><option>quynhdx</option><option>dev-vm</option></select><select id="period"><option value="24">24 giờ</option><option value="168">7 ngày</option><option value="720">30 ngày</option></select></aside></nav>
-<section><header><h2 id="bot">Telegram</h2><aside><button id="connect">Kết nối Telegram</button><button id="test">Gửi tin thử</button></aside></header><div id="note"></div><div id="pair"></div></section>
-<div id="cards"></div><section><header><h2>Nghi dò SSH</h2><small id="peak"></small></header><div id="bars"></div><header><small id="ago"></small><small>Hiện tại</small></header></section><h2>Cảnh báo gần nhất trên từng máy</h2><aside id="nodes"></aside>
-<section><header><h2>Nhật ký</h2><input type="search" id="q" placeholder="Lọc IP, máy, sự kiện"></header><div class="scroll"><table><thead><tr><th>Giờ VN</th><th>Máy</th><th>Sự kiện</th><th>IP</th><th>Chi tiết</th></tr></thead><tbody id="rows"></tbody></table></div><p id="empty"></p><small>Lọc trong 200 sự kiện mới nhất của kỳ đã chọn.</small></section>
-<small>Chỉ cập nhật khi bạn yêu cầu. Không có cảnh báo chưa đủ để kết luận VPS đang hoạt động.</small>
-<script>
-const $=id=>document.getElementById(id)
-function add(el,tag,txt){let t=document.createElement(tag);t.textContent=txt;el.append(t);return t}
-let data=[]
-async function api(p,post=false){let r=await fetch(p,post?{method:'POST',headers:{'X-Guard':'1'}}:{}),d=await r.json();if(!r.ok)throw Error(d.error||'Không tải được');return d}
-function draw(){$('rows').replaceChildren();for(let r of data)if(r.join(' ').toLowerCase().includes($('q').value.toLowerCase())){let tr=add($('rows'),'tr','');for(let x of r)add(tr,'td',x||'—')}$('empty').textContent=$('rows').children.length?'':'Chưa có cảnh báo phù hợp'}
-async function load(){try{let d=await api('/api?h='+$('period').value+'&node='+$('host').value);data=d.items;draw()
-$('clock').textContent='Đã tải lúc '+new Date().toLocaleTimeString('vi-VN')
-$('bot').textContent=d.chat?'Telegram đã kết nối':'Telegram chưa kết nối';$('connect').textContent=d.chat?'Ghép lại bot':'Kết nối Telegram';$('test').disabled=!d.chat
-if(d.chat)$('pair').replaceChildren()
-$('cards').replaceChildren();for(let [n,v] of Object.entries(d.stats)){let a=add($('cards'),'article','');add(a,'span',n);add(a,'b',v)}
-let max=Math.max(...d.bins),hours=+$('period').value;$('bars').replaceChildren()
-d.bins.forEach((v,i)=>{let bar=add($('bars'),'i','');bar.style.height=(v*100/(max||1))+'%';bar.style.opacity=v?'1':'.24';bar.title=v+' cảnh báo • '+(24-i)*hours/24+'–'+(23-i)*hours/24+' giờ trước'})
-$('peak').textContent='Cao nhất '+max+' cảnh báo / '+hours/24+'h';$('ago').textContent=hours+' giờ trước'
-$('nodes').replaceChildren();for(let [n,v] of Object.entries(d.nodes))add($('nodes'),'span',n+' · '+v)
-}catch(e){$('note').textContent=e.message}}
-$('connect').onclick=async()=>{if(!confirm('Đăng ký webhook cho bot riêng của bạn? Thao tác này thay webhook hiện tại của bot.'))return
-try{let d=await api('/pair',true);$('pair').replaceChildren();$('note').textContent='';add($('pair'),'p','Mở liên kết riêng trong 5 phút, bấm Start trong Telegram rồi quay lại bấm Làm mới. Không chuyển liên kết cho người khác.');let a=add($('pair'),'a','Mở Telegram ↗');a.href=d.url;a.target='_blank';a.rel='noopener noreferrer'}catch(e){$('note').textContent=e.message}}
-$('test').onclick=async()=>{try{await api('/test',true);$('note').textContent='Đã gửi.'}catch(e){$('note').textContent=e.message}}
-$('host').onchange=$('period').onchange=$('refresh').onclick=load;$('q').oninput=draw;load()
-</script></html>
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>VPS Guard · Quản lý bảo mật</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      :root {
+        --bg: #0b1019;
+        --panel: #121b28;
+        --line: #263245;
+        --muted: #a4b4ca;
+        --mint: #57e2bf;
+        --fg: #eef4fb;
+        --btn: #182435;
+        color-scheme: dark;
+      }
+      body {
+        margin: 0;
+        color: var(--fg);
+        background: var(--bg);
+        font:
+          14px/1.55 system-ui,
+          sans-serif;
+        font-variant-numeric: tabular-nums;
+      }
+      button,
+      input,
+      select,
+      a.btn {
+        color: inherit;
+        background: var(--btn);
+        border: 1px solid #34445b;
+        border-radius: 9px;
+        padding: 10px 13px;
+        max-width: 100%;
+        font: inherit;
+        line-height: 1.3;
+        min-height: 40px;
+      }
+      button,
+      a.btn,
+      select {
+        cursor: pointer;
+      }
+      button,
+      a.btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        text-decoration: none;
+        font-weight: 520;
+      }
+      button:hover:not(:disabled),
+      a.btn:hover,
+      button.active {
+        color: var(--mint);
+        border-color: var(--mint);
+      }
+      :focus-visible {
+        outline: 3px solid #8cbcff;
+        outline-offset: 3px;
+      }
+      button:disabled {
+        opacity: 0.44;
+        cursor: default;
+      }
+      button.primary,
+      a.btn {
+        background: var(--mint);
+        color: #092620;
+        font-weight: 670;
+        border-color: transparent;
+      }
+      button.primary:hover:not(:disabled) {
+        color: #092620;
+        background: #89f5d9;
+      }
+      .danger {
+        color: #ffa7a7;
+      }
+      input {
+        width: 100%;
+        background: #0e1623;
+        min-width: 0;
+      }
+      input[type="checkbox"] {
+        width: 18px;
+        min-height: 18px;
+        accent-color: var(--mint);
+      }
+      svg {
+        width: 19px;
+        height: 19px;
+        flex-shrink: 0;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: 28px;
+        letter-spacing: -0.85px;
+        line-height: 1.3;
+      }
+      h2 {
+        font-size: 17px;
+        letter-spacing: -0.3px;
+      }
+      h3 {
+        font-size: 15px;
+      }
+      p,
+      small,
+      .muted {
+        color: var(--muted);
+      }
+      small {
+        font-size: 12px;
+      }
+      .green {
+        color: var(--mint);
+      }
+      code {
+        font:
+          13px/1.5 ui-monospace,
+          monospace;
+        overflow-wrap: anywhere;
+      }
+      .row,
+      .flex,
+      .brand,
+      .inline {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+      }
+      .row {
+        justify-content: space-between;
+      }
+      .brand {
+        font-size: 21px;
+        letter-spacing: -0.5px;
+        font-weight: 710;
+      }
+      .brand svg {
+        color: var(--mint);
+        width: 34px;
+        height: 38px;
+      }
+      #app {
+        display: grid;
+        grid-template-columns: 215px minmax(0, 1fr);
+      }
+      aside {
+        background: #0f1723;
+        border-right: 1px solid var(--line);
+        position: sticky;
+        top: 0;
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        padding: 28px 15px;
+        gap: 32px;
+      }
+      aside .brand {
+        margin-left: 7px;
+      }
+      .eyebrow {
+        font-size: 11px;
+        letter-spacing: 1.6px;
+        color: #8fa4bd;
+        font-weight: 660;
+        text-transform: uppercase;
+      }
+      nav {
+        display: grid;
+        gap: 6px;
+      }
+      nav .eyebrow {
+        margin: 4px 12px 7px;
+      }
+      nav button,
+      aside > button {
+        border: none;
+        background: transparent;
+        justify-content: flex-start;
+        color: #b3c3da;
+        padding: 13px;
+        gap: 12px;
+      }
+      nav .active {
+        background: #163731;
+        color: var(--mint);
+      }
+      aside > div:last-child {
+        margin-top: auto;
+        border-top: 1px solid var(--line);
+        padding: 18px 8px 0;
+        display: grid;
+        gap: 9px;
+      }
+      main {
+        width: min(100%, 1370px);
+        margin: auto;
+        padding: 30px clamp(18px, 3vw, 52px);
+        min-width: 0;
+        align-self: start;
+        margin-top: 0;
+      }
+      .head {
+        margin: 8px 0 22px;
+      }
+      .head p {
+        font-size: 13px;
+        margin-top: 5px;
+      }
+      section,
+      .card,
+      dialog,
+      .login {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 15px;
+        padding: 21px;
+        min-width: 0;
+      }
+      section {
+        margin-bottom: 17px;
+      }
+      .grid,
+      .cards {
+        display: grid;
+        gap: 16px;
+      }
+      .grid {
+        grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr);
+      }
+      .cards {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        margin-bottom: 16px;
+      }
+      .card {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        text-align: left;
+        gap: 10px;
+        padding: 18px;
+        color: #c0cee2;
+        font-size: 13px;
+      }
+      .card b {
+        font-size: 31px;
+        color: var(--fg);
+        font-weight: 640;
+        letter-spacing: -1px;
+      }
+      .card svg {
+        background: color-mix(in srgb, var(--tone) 12%, transparent);
+        color: var(--tone);
+        border-radius: 10px;
+        width: 35px;
+        height: 35px;
+        padding: 8px;
+      }
+      .card small {
+        justify-self: end;
+      }
+      #bars {
+        height: 126px;
+        display: flex;
+        align-items: stretch;
+        gap: 5px;
+        margin: 18px 0 8px;
+        background: repeating-linear-gradient(to top, var(--line) 0 1px, transparent 1px 33.33%);
+      }
+      #bars button {
+        flex: 1;
+        min-width: 0;
+        padding: 0;
+        border: 0;
+        align-items: flex-end;
+        background: transparent;
+      }
+      #bars i {
+        width: 100%;
+        min-height: 2px;
+        border-radius: 4px 4px 1px 1px;
+        background: linear-gradient(#60efcc, #218b89);
+      }
+      #bars button:hover i,
+      #bars button:focus i {
+        background: white;
+      }
+      #nodes button {
+        border: 1px solid transparent;
+        background: #192536;
+        display: flex;
+        width: 100%;
+        justify-content: flex-start;
+        margin-top: 10px;
+        padding: 12px;
+      }
+      #nodes button.active {
+        border-color: var(--mint);
+      }
+      #nodes small {
+        margin-left: auto;
+      }
+      #filters {
+        margin: 18px 0;
+      }
+      #q {
+        flex: 1;
+        min-width: 155px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        text-align: left;
+      }
+      td,
+      th {
+        border-bottom: 1px solid var(--line);
+        padding: 12px 7px;
+        font-size: 13px;
+      }
+      th {
+        font-weight: 500;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      td:nth-child(4) {
+        overflow-wrap: anywhere;
+        font-family: monospace;
+      }
+      td button {
+        min-height: 32px;
+        padding: 6px 10px;
+        font-size: 12px;
+      }
+      td:last-child {
+        text-align: right;
+      }
+      .tag {
+        font-size: 12px;
+        color: var(--tone);
+        padding: 5px 9px;
+        border-radius: 6px;
+        background: color-mix(in srgb, var(--tone) 11%, transparent);
+        display: inline-block;
+      }
+      .stack {
+        display: grid;
+        gap: 14px;
+      }
+      .line {
+        padding: 15px 0;
+        border-bottom: 1px solid var(--line);
+        overflow-wrap: anywhere;
+      }
+      .line:last-child {
+        border: 0;
+      }
+      .line p {
+        margin-top: 6px;
+      }
+      dialog {
+        color: inherit;
+        width: min(94vw, 510px);
+        max-height: 92dvh;
+        overflow-wrap: anywhere;
+        box-shadow: 0 30px 90px #0007;
+      }
+      dialog::backdrop {
+        background: #030712cb;
+      }
+      label {
+        display: grid;
+        gap: 6px;
+      }
+      .notice {
+        color: #ffcb89;
+        background: #372c24;
+        border-radius: 9px;
+        padding: 10px 13px;
+        margin-bottom: 16px;
+      }
+      .notice:empty,
+      #empty:empty {
+        display: none;
+      }
+      #auth {
+        min-height: 100dvh;
+        display: grid;
+        place-items: center;
+        padding: 20px;
+        background: radial-gradient(ellipse at 50% 0, #153d41, transparent 68%);
+      }
+      .login {
+        width: min(100%, 425px);
+        padding: 32px;
+        box-shadow: 0 18px 65px #0003;
+      }
+      .login h1 {
+        font-size: 23px;
+        margin-top: 16px;
+      }
+      #empty {
+        padding: 35px 8px;
+        text-align: center;
+      }
+      #foot {
+        margin-top: 18px;
+      }
+      #toast {
+        position: fixed;
+        bottom: 22px;
+        right: 20px;
+        max-width: 90%;
+        background: #20554b;
+        border: 1px solid #41998a;
+        padding: 14px 22px;
+        border-radius: 12px;
+        z-index: 10;
+      }
+      #pair a {
+        margin-top: 12px;
+      }
+      .secret {
+        display: block;
+        padding: 12px;
+        background: var(--bg);
+        user-select: all;
+        border-radius: 8px;
+        font-size: 14px;
+      }
+      #security,
+      #rules,
+      #telegram {
+        max-width: 960px;
+      }
+      #audit .line {
+        display: flex;
+        gap: 16px;
+      }
+      #audit small {
+        min-width: 110px;
+      }
+      @media (max-width: 1100px) {
+        #app {
+          grid-template-columns: 176px minmax(0, 1fr);
+        }
+        aside {
+          padding: 22px 8px;
+        }
+        .brand {
+          font-size: 18px;
+        }
+        .grid {
+          grid-template-columns: 1fr 1fr;
+        }
+        .cards {
+          gap: 9px;
+        }
+        .card {
+          padding: 12px;
+        }
+        .card svg {
+          width: 29px;
+          height: 29px;
+          padding: 5px;
+        }
+      }
+      @media (max-width: 930px) {
+        #app {
+          display: block;
+        }
+        aside {
+          position: static;
+          height: auto;
+          padding: 14px 3%;
+          gap: 12px;
+          display: grid;
+          grid-template-columns: 1fr auto;
+          border-bottom: 1px solid var(--line);
+        }
+        aside > div:last-child {
+          margin: 0;
+          padding: 0;
+          border: 0;
+        }
+        nav {
+          grid-row: 2;
+          grid-column: 1/-1;
+          display: flex;
+          justify-content: space-between;
+        }
+        nav button {
+          flex: 1;
+          padding: 10px 6px;
+          justify-content: center;
+          font-size: 13px;
+        }
+        nav .eyebrow,
+        #user {
+          display: none;
+        }
+        main {
+          padding: 15px 3%;
+        }
+        h1 {
+          font-size: 23px;
+        }
+      }
+      @media (max-width: 740px) {
+        nav button {
+          flex-direction: column;
+          font-size: 11px;
+          gap: 5px;
+          padding: 9px 1px;
+        }
+        nav {
+          gap: 2px;
+        }
+        .grid {
+          display: block;
+        }
+        .cards {
+          grid-template-columns: 1fr 1fr;
+        }
+        .card {
+          gap: 6px;
+        }
+        .card b {
+          font-size: 26px;
+        }
+        .head {
+          margin-bottom: 14px;
+        }
+        .row,
+        .flex {
+          gap: 7px;
+        }
+        section {
+          padding: 14px;
+        }
+        button,
+        select {
+          padding: 9px;
+          font-size: 13px;
+        }
+        #q {
+          flex-basis: 100%;
+        }
+        #filters select {
+          min-width: 0;
+          flex: 1;
+        }
+        thead {
+          display: none;
+        }
+        tr {
+          display: grid;
+          grid-template-columns: 1fr auto;
+          gap: 6px;
+          padding: 13px 0;
+          border-bottom: 1px solid var(--line);
+        }
+        td {
+          padding: 0;
+          border: 0;
+        }
+        td:nth-child(3),
+        td:nth-child(4) {
+          grid-column: 1;
+        }
+        td:last-child {
+          grid-area: 2/2/4/3;
+          align-self: center;
+        }
+        #bars {
+          gap: 3px;
+          height: 100px;
+        }
+        input {
+          font-size: 16px;
+        }
+        .login {
+          padding: 22px;
+        }
+        .tag {
+          font-size: 11px;
+        }
+        .card small {
+          font-size: 11px;
+        }
+        #audit .line {
+          display: grid;
+          gap: 3px;
+        }
+        #filters button {
+          flex: auto;
+        }
+        #host {
+          max-width: 36%;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="auth">
+      <form id="login" class="login stack">
+        <div class="brand">VPS Guard</div>
+        <h1>Đăng nhập quản trị</h1>
+        <input hidden autocomplete="username" value="admin" />
+        <label
+          >Mật khẩu<input
+            id="pwd"
+            type="password"
+            autocomplete="current-password"
+            required
+            maxlength="512"
+        /></label>
+        <label
+          >Mã xác thực hoặc mã khôi phục<input
+            id="otp"
+            autocomplete="one-time-code"
+            placeholder="Bỏ trống nếu chưa bật 2FA"
+            maxlength="64"
+        /></label>
+        <div class="notice" id="loginError" role="alert"></div>
+        <button class="primary">Đăng nhập</button>
+        <small>Phiên tự khóa sau 30 phút không thao tác.</small>
+      </form>
+    </div>
+    <div id="app" hidden>
+      <aside>
+        <div class="brand">VPS Guard</div>
+        <nav>
+          <span class="eyebrow">Quản lý</span> <button data-view="overview">Tổng quan</button
+          ><button data-view="log">Nhật ký</button><button data-view="rules">Tin cậy</button
+          ><button data-view="telegram">Telegram</button><button data-view="security">Bảo mật</button>
+        </nav>
+        <div>
+          <div id="user"><b>admin</b><br /><small id="mfa"></small></div>
+          <button id="logout">Đăng xuất</button>
+        </div>
+      </aside>
+      <main>
+        <div class="row head">
+          <div>
+            <h1 id="title"></h1>
+            <p id="scope"></p>
+          </div>
+          <div class="flex" id="tools">
+            <select id="host" aria-label="Máy chủ">
+              <option value="">Cả 3 VPS</option>
+            </select>
+            <select id="period" aria-label="Khoảng thời gian">
+              <option value="24">24 giờ</option>
+              <option value="168">7 ngày</option>
+              <option value="720">30 ngày</option>
+            </select>
+            <button id="refresh" class="primary">Làm mới</button>
+          </div>
+        </div>
+        <div id="error" role="alert" class="notice"></div>
+        <div id="overview">
+          <div id="cards" class="cards"></div>
+          <div class="grid">
+            <section>
+              <div class="row">
+                <h2>Cảnh báo dò SSH</h2>
+                <small id="peak"></small>
+              </div>
+              <div id="bars"></div>
+              <div class="row">
+                <small id="from"></small><small id="tip"></small><small id="to"></small>
+              </div>
+            </section>
+            <section>
+              <div class="row">
+                <h2>Máy chủ</h2>
+                <small>Sự kiện gần nhất</small>
+              </div>
+              <div id="nodes"></div>
+            </section>
+          </div>
+        </div>
+        <section id="log">
+          <div class="row">
+            <h2>Nhật ký bảo mật</h2>
+            <button id="csv">Xuất CSV</button>
+          </div>
+          <form id="filters" class="flex">
+            <input
+              type="search"
+              maxlength="100"
+              id="q"
+              aria-label="Từ khóa"
+              placeholder="Tìm IP, tài khoản, fingerprint…"
+            /><select id="kind" aria-label="Sự kiện">
+              <option value="">Mọi sự kiện</option>
+            </select>
+            <select id="status" aria-label="Xử lý">
+              <option value="">Mọi trạng thái</option>
+              <option value="open">Chưa xem</option>
+              <option value="done">Đã xem</option>
+            </select>
+            <button class="primary">Tìm</button><button id="reset" type="button">Xóa lọc</button>
+          </form>
+          <table>
+            <thead>
+              <tr>
+                <th>Thời gian · VN</th>
+                <th>Máy chủ</th>
+                <th>Sự kiện</th>
+                <th>Địa chỉ IP</th>
+                <th>Xử lý</th>
+              </tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <p id="empty"></p>
+          <div class="row" id="foot">
+            <small id="page"></small>
+            <div class="flex"><button id="prev">← Trước</button><button id="next">Sau →</button></div>
+          </div>
+        </section>
+        <div id="rules" hidden>
+          <section class="stack">
+            <h2>Đăng nhập SSH tin cậy</h2>
+            <p>
+              Chọn một sự kiện SSH trong Nhật ký → Chi tiết → Tin cậy sau khi đã đối chiếu khóa. Quy tắc
+              chỉ áp dụng cho đúng máy, tài khoản, IP và fingerprint.
+            </p>
+            <p>
+              Hub giữ lịch sử và bỏ qua tin Telegram cho lần khớp tiếp theo. Muốn lọc ngay tại máy nguồn,
+              thêm chuỗi tương ứng vào VG_TRUST trên Agent. Quy tắc cục bộ không tự hết hạn, cần gỡ riêng
+              trong Coolify.
+            </p>
+            <div><button id="findLogin" class="primary">Xem đăng nhập SSH</button></div>
+          </section>
+          <section>
+            <h2>Quy tắc trên Hub</h2>
+            <div id="entries"></div>
+          </section>
+        </div>
+        <div id="telegram" hidden>
+          <section class="stack">
+            <h2 id="botStatus"></h2>
+            <p id="queue"></p>
+            <p>
+              Telegram chỉ hiển thị dải mạng và fingerprint rút gọn cho đăng nhập SSH. Xem giá trị đầy đủ
+              trong Nhật ký.
+            </p>
+            <div class="flex">
+              <button id="connect">Ghép bot</button><button id="test">Gửi tin thử</button
+              ><button id="unlink" class="danger">Ngắt liên kết</button>
+            </div>
+            <div id="pair"></div>
+          </section>
+          <section class="stack">
+            <h2>Thông báo theo máy</h2>
+            <p>
+              Đánh dấu để nhận tin. Đăng nhập lạ, lỗi giám sát và thay đổi tệp luôn được ưu tiên khi đã
+              ghép bot.
+            </p>
+            <div id="matrix"></div>
+            <div><button class="primary" id="saveMute">Lưu tùy chọn</button></div>
+          </section>
+        </div>
+        <div id="security" hidden>
+          <section class="stack">
+            <h2>Xác thực hai bước</h2>
+            <p id="factor"></p>
+            <div><button id="enroll" class="primary"></button></div>
+          </section>
+          <section>
+            <h2>Nhật ký quản trị</h2>
+            <p>50 thao tác gần nhất · giờ Việt Nam</p>
+            <div id="audit"></div>
+          </section>
+        </div>
+        <small id="bottom"
+          >Cập nhật theo yêu cầu · Giờ Việt Nam (UTC+7) · Thời điểm sự kiện không thể hiện trạng thái
+          online.</small
+        >
+      </main>
+    </div>
+    <dialog id="modal">
+      <div class="row">
+        <h2 id="caption"></h2>
+        <button id="close" aria-label="Đóng">✕</button>
+      </div>
+      <div class="stack" id="content"></div>
+      <div id="warning" role="alert" class="notice"></div>
+    </dialog>
+    <div id="toast" hidden role="status"></div>
+    <script>
+      "use strict";
+      const $ = (id) => document.getElementById(id);
+      const icons = {
+        shield: "M12 2 21 6V12Q21 18 12 22Q3 18 3 12V6Z M8 12l3 3 5-6",
+        overview: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+        log: "M4 4h16v16H4z M8 8h8 M8 12h8 M8 16h4",
+        rules: "M14 14a6 6 0 1 0-4-4l-7 7v4h4v-3h3z M15 8h1",
+        telegram: "M2 11 22 3 18 21 11 16 8 19 8 14 17 8 10 15Z",
+        security: "M5 10h14v11H5z M8 10V7a4 4 0 1 1 8 0v3 M12 14v3",
+        refresh: "M20 10a8 8 0 1 0-1 6 M20 4v6h-6",
+        server: "M3 3h18v7H3z M3 14h18v7H3z M7 6.5h1 M7 17.5h1",
+        csv: "M12 3v13 M6 10l6 6 6-6 M4 17v4h16v-4",
+        scan: "M2 12h5l3-8 4 16 3-8h5",
+        ban: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M6 6l12 12",
+        logout: "M10 4H4v16h6 M9 12h12 M16 7l5 5-5 5",
+      };
+      function icon(el, key) {
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        const path = document.createElementNS(svg.namespaceURI, "path");
+        for (const [k, v] of Object.entries({
+          viewBox: "0 0 24 24",
+          fill: "none",
+          stroke: "currentColor",
+          "stroke-width": 1.8,
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+          "aria-hidden": "true",
+        }))
+          svg.setAttribute(k, v);
+        path.setAttribute("d", icons[key]);
+        svg.append(path);
+        el.prepend(svg);
+      }
+      function add(root, tag, text = "", cls = "") {
+        const x = document.createElement(tag);
+        x.textContent = text;
+        x.className = cls;
+        root.append(x);
+        return x;
+      }
+      function button(root, text, fn, cls = "") {
+        const b = add(root, "button", text, cls);
+        b.type = "button";
+        b.onclick = fn;
+        return b;
+      }
+      function field(root, name, type = "text") {
+        const el = add(add(root, "label", name), "input");
+        el.type = type;
+        return el;
+      }
+      const color = {
+        login: "#ffbc77",
+        scan: "#5ae0be",
+        ban: "#abafff",
+        health: "#ff8c99",
+        file: "#eda9ee",
+        docker: "#b5d6ff",
+        trusted: "#9bb6ce",
+      };
+      const names = {
+        overview: "Tổng quan bảo mật",
+        log: "Nhật ký",
+        rules: "SSH tin cậy",
+        telegram: "Telegram",
+        security: "Bảo mật tài khoản",
+      };
+      const fmt = (t, s = false) =>
+        t
+          ? new Date(t * 1000).toLocaleString("vi-VN", {
+              timeZone: "Asia/Ho_Chi_Minh",
+              day: "2-digit",
+              month: "2-digit",
+              hour: "2-digit",
+              minute: "2-digit",
+              ...(s ? { second: "2-digit" } : {}),
+            })
+          : "Chưa có sự kiện";
+      const tabs = document.querySelectorAll("[data-view]");
+      tabs.forEach((b) => {
+        icon(b, b.dataset.view);
+        b.onclick = () => navigate(b.dataset.view);
+      });
+      document.querySelectorAll(".brand").forEach((b) => icon(b, "shield"));
+      for (const k of ["logout", "refresh", "csv"]) icon($(k), k);
+      let view = "overview",
+        page = 0,
+        end = 0,
+        seq = 0,
+        query = "",
+        model,
+        noticeTimer,
+        idle;
+      const modal = $("modal"),
+        box = $("content");
+      function say(s) {
+        $("toast").hidden = false;
+        $("toast").textContent = s;
+        clearTimeout(noticeTimer);
+        noticeTimer = setTimeout(() => ($("toast").hidden = true), 4200);
+      }
+      function show(title) {
+        $("caption").textContent = title;
+        box.replaceChildren();
+        $("warning").textContent = "";
+        if (!modal.open) modal.showModal();
+      }
+      $("close").onclick = () => modal.close();
+      modal.onclose = () => box.replaceChildren();
+      function issue(e) {
+        (modal.open ? $("warning") : $("error")).textContent = e.message;
+      }
+      function lock() {
+        $("toast").hidden = true;
+        $("loginError").textContent = "";
+        seq++;
+        clearTimeout(idle);
+        modal.close();
+        $("auth").hidden = false;
+        $("app").hidden = true;
+        for (const k of ["rows", "pair", "entries", "audit", "content", "nodes", "cards", "matrix"])
+          $(k).replaceChildren();
+        $("q").value = query = "";
+        $("login").reset();
+        $("host").options.length = 1;
+        $("filters").reset();
+        $("pwd").focus();
+        model = null;
+      }
+      async function api(path, body = {}) {
+        const res = await fetch(path, {
+          method: "POST",
+          headers: { "X-Guard": "1" },
+          body: body instanceof URLSearchParams ? body : JSON.stringify(body),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          lock();
+          $("loginError").textContent = d.error || "";
+          throw Error(d.error || "Vui lòng đăng nhập lại.");
+        }
+        if (res.status === 403 && path === "/login")
+          throw Error("Kiểm tra HTTPS và VG_DOMAIN. Chỉ nhập tên miền trong VG_DOMAIN.");
+        if (!res.ok) throw Error(d.error || "Không thể kết nối Hub · HTTP " + res.status);
+        clearTimeout(idle);
+        idle = setTimeout(lock, 1800000);
+        return d;
+      }
+      const manage = (action, args = {}) => api("/manage", { action, ...args });
+      $("login").onsubmit = async (e) => {
+        e.preventDefault();
+        $("loginError").textContent = "";
+        try {
+          await api("/login", { password: $("pwd").value, code: $("otp").value });
+          $("login").reset();
+          navigate("overview");
+        } catch (e) {
+          $("otp").value = "";
+          $("loginError").textContent = e.message;
+        }
+      };
+      $("logout").onclick = async () => {
+        try {
+          await api("/logout");
+          location.reload();
+        } catch (e) {
+          issue(e);
+        }
+      };
+      function navigate(next) {
+        if (next !== view) {
+          model = null;
+          $("enroll").disabled = true;
+        }
+        view = next;
+        const dashboard = ["overview", "log"].includes(view);
+        for (const k of Object.keys(names)) $(k).hidden = k !== view && !(k === "log" && dashboard);
+        tabs.forEach((b) => {
+          b.classList.toggle("active", b.dataset.view === view);
+          b.setAttribute("aria-current", b.dataset.view === view ? "page" : "false");
+        });
+        $("tools").hidden = !dashboard;
+        $("title").textContent = names[view];
+        $("scope").textContent = "";
+        $("error").textContent = "";
+        $("pair").replaceChildren();
+        window.scrollTo(0, 0);
+        if (dashboard) load();
+        else settings();
+      }
+      function confirmChange(title, descr, action, args = {}, extras = null, done = null) {
+        show(title);
+        add(box, "p", descr);
+        const getExtra = extras ? extras(box) : () => ({});
+        const password = field(box, "Nhập lại mật khẩu quản trị", "password");
+        password.autocomplete = "current-password";
+        const go = button(
+          box,
+          "Xác nhận",
+          async () => {
+            if (!password.value) {
+              password.focus();
+              return;
+            }
+            go.disabled = true;
+            try {
+              const data = { ...args, ...getExtra(), password: password.value };
+              const d = action === "pair" ? await api("/pair", data) : await manage(action, data);
+              if (done) {
+                done(d);
+                return;
+              }
+              modal.close();
+              say("Đã lưu thay đổi");
+              navigate(view);
+            } catch (e) {
+              issue(e);
+            } finally {
+              go.disabled = false;
+              password.value = "";
+            }
+          },
+          "primary",
+        );
+      }
+      function details(i, d) {
+        const row = d.items[i],
+          id = d.ids[i],
+          [t, n, k, ip, info] = row;
+        show("Chi tiết sự kiện");
+        for (const [name, val] of Object.entries({
+          "Thời gian (VN)": fmt(t, true),
+          "Máy chủ": n,
+          Loại: d.labels[k],
+          "IP nguồn": ip,
+          "Nội dung": info,
+        })) {
+          const a = add(box, "div");
+          add(a, "small", name);
+          add(a, "div", val || "—");
+        }
+        const controls = add(box, "div", "", "flex");
+        button(
+          controls,
+          d.reviewed[i] ? "Mở lại" : "Đánh dấu đã xem",
+          async () => {
+            try {
+              await manage("review", { id, done: !d.reviewed[i] });
+              modal.close();
+              load(page);
+            } catch (e) {
+              issue(e);
+            }
+          },
+          "primary",
+        );
+        if (ip)
+          button(controls, "Lọc theo IP", () => {
+            modal.close();
+            query = $("q").value = ip;
+            $("kind").value = $("status").value = "";
+            navigate("log");
+          });
+        if (k === "login" && /^[\w.-]+ · publickey SHA256:[A-Za-z0-9+/]{43}=?$/.test(info)) {
+          button(controls, "Tin cậy đăng nhập này", () =>
+            confirmChange(
+              "Xác minh khóa SSH",
+              n + " · " + ip + " · " + info,
+              "trust",
+              { id },
+              (root) => {
+                add(
+                  root,
+                  "p",
+                  "Chỉ tiếp tục sau khi đối chiếu fingerprint với khóa bạn quản lý. Những lần khớp tiếp theo được lưu nhưng không gửi Telegram.",
+                );
+                const name = field(root, "Tên quy tắc");
+                name.placeholder = "Ví dụ: Coolify Oracle";
+                name.maxLength = 48;
+                const sel = add(add(root, "label", "Thời hạn"), "select");
+                for (const v of [1, 7, 30, 90]) add(sel, "option", v + " ngày").value = v;
+                sel.value = 30;
+                return () => {
+                  if (!name.value.trim()) throw Error("Hãy đặt tên quy tắc.");
+                  return { name: name.value, days: +sel.value };
+                };
+              },
+            ),
+          );
+        }
+      }
+      function render(d) {
+        if ($("host").options.length === 1)
+          for (const node of Object.keys(d.nodes)) add($("host"), "option", node).value = node;
+        const h = +$("period").value,
+          node = $("host").value;
+        $("scope").textContent =
+          (node || "Cả 3 VPS") +
+          "  ·  " +
+          $("period").selectedOptions[0].text +
+          "  ·  Cập nhật " +
+          fmt(d.end, true);
+        $("mfa").textContent = d.mfa ? "Đã bật 2FA" : "Chưa bật 2FA";
+        $("error").textContent = d.failure
+          ? "Telegram đang thử gửi lại · " + d.failure
+          : !d.chat
+            ? "Chưa ghép Telegram. Mở mục Telegram để kết nối."
+            : "";
+        if ($("kind").options.length === 1)
+          for (const [k, label] of Object.entries(d.labels)) add($("kind"), "option", label).value = k;
+        $("cards").replaceChildren();
+        for (const [k, title, symbol] of [
+          ["", "Tổng sự kiện", "log"],
+          ["login", "SSH lạ", "security"],
+          ["scan", "Nghi dò SSH", "scan"],
+          ["ban", "Fail2ban chặn", "ban"],
+        ]) {
+          const b = button(
+            $("cards"),
+            "",
+            () => {
+              $("kind").value = k;
+              query = $("q").value = $("status").value = "";
+              load();
+            },
+            "card" + (k === $("kind").value ? " active" : ""),
+          );
+          add(b, "span", title);
+          const slot = add(b, "span");
+          icon(slot, symbol);
+          add(b, "b", k ? d.stats[d.labels[k]] : Object.values(d.stats).reduce((a, b) => a + b, 0));
+          add(b, "small", "Lọc");
+          b.style.setProperty("--tone", color[k] || "#88bdff");
+        }
+        $("nodes").replaceChildren();
+        for (const [n, t] of Object.entries(d.nodes)) {
+          const b = button(
+            $("nodes"),
+            "",
+            () => {
+              $("host").value = node === n ? "" : n;
+              load();
+            },
+            node === n ? "active" : "",
+          );
+          icon(b, "server");
+          add(b, "span", n);
+          add(b, "small", fmt(t));
+        }
+        $("bars").replaceChildren();
+        const max = Math.max(...d.bins);
+        $("peak").textContent = "Đỉnh " + max + " / " + h / 24 + " giờ";
+        $("from").textContent = fmt(d.end - h * 3600);
+        $("to").textContent = fmt(d.end);
+        $("tip").textContent = "";
+        d.bins.forEach((v, i) => {
+          const b = add($("bars"), "button"),
+            bar = add(b, "i");
+          bar.style.height = (100 * v) / (max || 1) + "%";
+          bar.style.opacity = v ? 1 : 0.18;
+          b.title = fmt(d.end - (24 - i) * h * 150) + " · " + v + " cảnh báo";
+          b.setAttribute("aria-label", b.title);
+          b.onfocus =
+            b.onclick =
+            b.onmouseenter =
+              () => {
+                $("tip").textContent = b.title;
+              };
+        });
+        $("rows").replaceChildren();
+        d.items.forEach(([t, n, k, ip], i) => {
+          const tr = add($("rows"), "tr");
+          add(tr, "td", fmt(t, true));
+          add(tr, "td", n);
+          const tag = add(
+            add(tr, "td"),
+            "span",
+            k === "login" ? "SSH ngoài danh sách" : d.labels[k],
+            "tag",
+          );
+          tag.style.setProperty("--tone", color[k]);
+          add(tr, "td", ip || "—");
+          button(add(tr, "td"), d.reviewed[i] ? "✓ Đã xem" : "Chi tiết", () => details(i, d));
+        });
+        $("empty").textContent = d.items.length
+          ? ""
+          : "Chưa có sự kiện phù hợp. Thử đổi thời gian hoặc xóa bộ lọc.";
+        $("page").textContent = "Trang " + (page + 1) + " · " + d.items.length + " dòng";
+        $("prev").disabled = !page;
+        $("next").disabled = !d.more;
+      }
+      function params(p) {
+        return new URLSearchParams({
+          h: $("period").value,
+          node: $("host").value,
+          q: query,
+          kind: $("kind").value,
+          status: $("status").value,
+          page: p,
+          until: p ? end : 0,
+        });
+      }
+      async function load(p = 0) {
+        const id = ++seq;
+        try {
+          const d = await api("/api", params(p));
+          if (id !== seq) return;
+          page = p;
+          end = d.end;
+          $("auth").hidden = true;
+          $("app").hidden = false;
+          render(d);
+        } catch (e) {
+          if (id === seq) issue(e);
+        }
+      }
+      $("prev").onclick = () => load(page - 1);
+      $("next").onclick = () => load(page + 1);
+      $("filters").onsubmit = (e) => {
+        e.preventDefault();
+        query = $("q").value.trim();
+        load();
+      };
+      $("reset").onclick = () => {
+        query = $("q").value = $("kind").value = $("status").value = "";
+        load();
+      };
+      for (const k of ["kind", "status", "host", "period"])
+        $(k).onchange = () => {
+          query = $("q").value.trim();
+          load();
+        };
+      $("refresh").onclick = () => load();
+      $("findLogin").onclick = () => {
+        query = $("q").value = $("status").value = "";
+        $("kind").value = "login";
+        $("host").value = "";
+        $("period").value = "720";
+        navigate("log");
+      };
+      $("csv").onclick = async () => {
+        if (
+          !confirm(
+            "Xuất tối đa 1.000 dòng theo bộ lọc, có IP và fingerprint đầy đủ. Bảo quản file như dữ liệu riêng tư.",
+          )
+        )
+          return;
+        try {
+          const ps = params(0);
+          ps.set("export", "1");
+          ps.set("until", end);
+          const d = await api("/api", ps);
+          const escape = (v) =>
+            '"' +
+            String(v)
+              .replace(/^[\s]*[=+@-]/, "'$&")
+              .replaceAll('"', '""') +
+            '"';
+          const lines = [
+            ["Giờ VN", "VPS", "Loại", "IP", "Chi tiết", "Đã xem"],
+            ...d.items.map(([t, n, k, ip, s], i) => [
+              fmt(t, true),
+              n,
+              d.labels[k],
+              ip,
+              s,
+              d.reviewed[i] ? "Có" : "Chưa",
+            ]),
+          ];
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(
+            new Blob(["\ufeff" + lines.map((row) => row.map(escape).join(",")).join("\r\n")], {
+              type: "text/csv;charset=utf-8",
+            }),
+          );
+          a.download = "VPS-Guard-" + d.end + ".csv";
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+          if (d.more) say("Đã xuất 1.000 dòng đầu. Thu hẹp bộ lọc để xem thêm.");
+        } catch (e) {
+          issue(e);
+        }
+      };
+      async function settings() {
+        const current = ++seq;
+        try {
+          const d = await manage("settings");
+          if (current !== seq) return;
+          model = d;
+          $("enroll").disabled = false;
+          $("mfa").textContent = d.mfa ? "Đã bật 2FA" : "Chưa bật 2FA";
+          $("entries").replaceChildren();
+          if (!d.rules.length)
+            add(
+              $("entries"),
+              "p",
+              "Chưa có quy tắc. Hub vẫn thông báo các đăng nhập mà Agent gửi về.",
+              "line",
+            );
+          for (const [id, n, key, name, exp] of d.rules) {
+            const line = add($("entries"), "div", "", "line stack");
+            const row = add(line, "div", "", "row");
+            add(row, "b", name + " · " + n);
+            button(
+              row,
+              "Thu hồi",
+              () =>
+                confirmChange(
+                  "Thu hồi quy tắc",
+                  name + " · " + n + ". Nếu đã thêm vào VG_TRUST, hãy gỡ cả trên Agent.",
+                  "revoke",
+                  { id },
+                ),
+              "danger",
+            );
+            add(line, "small", (exp * 1000 > Date.now() ? "Hết hạn lúc " : "Đã hết hạn ") + fmt(exp));
+            add(line, "code", key, "secret");
+          }
+          $("botStatus").textContent = d.linked ? "Đã ghép Telegram" : "Chưa kết nối Telegram";
+          $("queue").textContent =
+            d.pending +
+            " tin chờ gửi · " +
+            d.lost +
+            " tin đã loại do đầy hàng chờ" +
+            (d.failed ? " · Lỗi gần nhất " + d.failed : "");
+          $("test").disabled = $("unlink").disabled = !d.linked;
+          $("matrix").replaceChildren();
+          for (const n of Array.from($("host").options)
+            .slice(1)
+            .map((x) => x.value)) {
+            const line = add($("matrix"), "div", "", "line row");
+            add(line, "b", n);
+            const controls = add(line, "div", "", "flex");
+            for (const [k, label] of [
+              ["scan", "Dò SSH"],
+              ["ban", "Fail2ban"],
+            ]) {
+              const l = add(controls, "label", "", "inline"),
+                cb = add(l, "input");
+              cb.type = "checkbox";
+              cb.value = n + ":" + k;
+              cb.checked = !d.muted.includes(cb.value);
+              add(l, "span", label);
+            }
+          }
+          $("factor").textContent = d.mfa
+            ? "Đang bật · " +
+              (d.backup
+                ? "Có mã khôi phục một lần."
+                : "Đã dùng mã khôi phục. Trong phiên khôi phục, hãy tắt rồi bật lại để nhận mã mới.")
+            : "Đang tắt. Sử dụng ứng dụng Authenticator để yêu cầu mã 6 chữ số khi đăng nhập.";
+          $("enroll").textContent = d.mfa ? "Tắt 2FA" : "Thiết lập 2FA";
+          $("audit").replaceChildren();
+          for (const [t, s] of d.audit) {
+            const line = add($("audit"), "div", "", "line");
+            add(line, "small", fmt(t, true));
+            add(line, "span", s);
+          }
+        } catch (e) {
+          issue(e);
+        }
+      }
+      $("connect").onclick = () =>
+        confirmChange(
+          "Ghép Telegram",
+          "Chỉ dùng bot riêng. Thao tác này sẽ thay webhook hiện tại của bot. Không chuyển tiếp liên kết.",
+          "pair",
+          {},
+          null,
+          (d) => {
+            modal.close();
+            $("pair").replaceChildren();
+            add($("pair"), "p", "Nhấn Start trong 5 phút, rồi chọn Kiểm tra liên kết.");
+            const a = add($("pair"), "a", "Mở Telegram ↗", "btn");
+            a.href = d.url;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            button($("pair"), "Kiểm tra liên kết", () => navigate("telegram"));
+          },
+        );
+      $("unlink").onclick = () =>
+        confirmChange(
+          "Ngắt liên kết",
+          "Hub xóa người nhận, mã ghép và tin đang chờ. Webhook cũ sẽ bị từ chối.",
+          "unlink",
+        );
+      $("test").onclick = async () => {
+        try {
+          await api("/test");
+          say("Đã gửi tin thử");
+        } catch (e) {
+          issue(e);
+        }
+      };
+      $("saveMute").onclick = () =>
+        confirmChange("Lưu thông báo", "Các mục bỏ chọn vẫn được lưu trong nhật ký.", "mute", {
+          muted: [...document.querySelectorAll("#matrix input:not(:checked)")].map((x) => x.value),
+        });
+      $("enroll").onclick = () => {
+        if (!model) return;
+        if (model.mfa) {
+          confirmChange(
+            "Tắt 2FA",
+            "Thao tác sẽ kết thúc mọi phiên quản trị.",
+            "disable",
+            {},
+            (root) => {
+              const c = !model.recoverySession ? field(root, "Mã xác thực hiện tại") : null;
+              return () => ({ code: c ? c.value.trim() : "" });
+            },
+            () => location.reload(),
+          );
+          return;
+        }
+        confirmChange(
+          "Xác minh quản trị viên",
+          "Bạn cần ứng dụng Authenticator để hoàn tất.",
+          "begin",
+          {},
+          null,
+          (d) => {
+            confirmChange(
+              "Kích hoạt 2FA",
+              "Nhập khóa bí mật sau vào Authenticator với loại theo thời gian, 6 chữ số, chu kỳ 30 giây. Hoàn tất trong 5 phút.",
+              "enable",
+              {},
+              (root) => {
+                add(root, "code", d.secret, "secret");
+                const c = field(root, "Mã từ ứng dụng");
+                c.inputMode = "numeric";
+                return () => ({ code: c.value.trim() });
+              },
+              (res) => {
+                show("Lưu mã khôi phục");
+                add(
+                  box,
+                  "p",
+                  "Chỉ hiển thị một lần. Cất mã này trong trình quản lý mật khẩu. Phiên đã kết thúc. Khi đăng nhập lại, chờ mã xác thực mới.",
+                );
+                add(box, "code", res.backup, "secret");
+                $("app").hidden = true;
+                modal.addEventListener("close", () => location.reload(), { once: true });
+                button(box, "Đã lưu, đăng nhập lại", () => location.reload(), "primary");
+              },
+            );
+          },
+        );
+      };
+      navigate("overview");
+    </script>
+  </body>
+</html>

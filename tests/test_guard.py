@@ -91,3 +91,407 @@ class TestGuard(unittest.TestCase):
                 )
             self.assertEqual(common.get("chat"), "123")
         self.assertIn("VPS Guard", hub.PAGE.decode())
+
+    def test_search_outside_200(self):
+        now = int(time.time())
+        with common.db:
+            common.db.executemany(
+                "insert into alerts values(?,?,?,?,?,?)",
+                [
+                    (str(i), now - i, "dev-vm", "login", "192.0.2.1", "user" + str(i))
+                    for i in range(300)
+                ],
+            )
+        d = hub.snapshot("dev-vm", 24, "login", "user270")
+        self.assertEqual(d["items"][0][-1], "user270")
+        self.assertEqual(hub.snapshot("quynhdx")["items"], [])
+        self.assertTrue(hub.snapshot()["more"])
+        self.assertEqual(hub.snapshot(page=1)["items"][0][-1], "user25")
+
+    def test_telegram_privacy(self):
+        fp = "SHA256:" + "c" * 43
+        with common.db:
+            common.put("chat", "123")
+            hub.save(
+                dict(
+                    id="a" * 32,
+                    t=int(time.time()),
+                    n="dev-vm",
+                    k="login",
+                    ip="192.0.2.99",
+                    info="root · publickey " + fp,
+                )
+            )
+            with patch.object(hub, "snapshot", side_effect=AssertionError):
+                hub.botupdate(
+                    {
+                        "update_id": 2,
+                        "message": {
+                            "text": "/ssh",
+                            "from": {"id": 123},
+                            "chat": {"type": "private", "id": 123},
+                        },
+                    }
+                )
+        self.assertEqual(len(self.pending()), 2)
+        for msg in self.pending():
+            self.assertNotIn(fp, msg["text"])
+            self.assertNotIn("192.0.2.99", msg["text"])
+            self.assertIn("192.0.2.0/24", msg["text"])
+        self.assertIn(fp, hub.snapshot()["items"][0][-1])
+        self.assertEqual(hub.private_login("2001:db8:1::123", "")[0], "2001:db8:1::/48")
+
+    def test_validation(self):
+        with self.assertRaisesRegex(RuntimeError, "VG_PASSWORD"):
+            hub.validate("short", hub.keys)
+        with self.assertRaisesRegex(RuntimeError, "dev-vm"):
+            hub.validate("p" * 32, dict(hub.keys, **{"dev-vm": "a" * 24}))
+        with self.assertRaisesRegex(RuntimeError, "distinct"):
+            hub.validate("p" * 32, dict.fromkeys(hub.keys, "y" * 32))
+
+    def test_atomic(self):
+        with self.assertRaises(ValueError):
+            with common.db:
+                agent.ssh(
+                    "Accepted publickey for root from 192.0.2.12 port 15 ",
+                    int(time.time()),
+                    agent.record,
+                )
+                raise ValueError()
+        self.assertEqual(self.pending(), [])
+
+    def test_repair_drops_old_recipient(self):
+        with common.db:
+            common.put("chat", "111")
+            hub.note("old")
+            common.put("pair", "abc")
+            common.put("expiry", str(int(time.time()) + 300))
+            hub.botupdate(
+                {
+                    "update_id": 3,
+                    "message": {
+                        "text": "/start abc",
+                        "from": {"id": 123},
+                        "chat": {"type": "private", "id": 123},
+                    },
+                }
+            )
+        self.assertEqual([m["chat"] for m in self.pending()], ["123"])
+        with patch.object(hub, "tg") as tg:
+            hub.deliver({"chat": "111", "text": "old"})
+            tg.assert_not_called()
+
+    def test_exact_trust_and_revoke(self):
+        import admin
+
+        now = int(time.time())
+        e = dict(
+            t=now,
+            k="login",
+            n="oracle-main",
+            ip="192.0.2.10",
+            info="root · publickey SHA256:" + "A" * 43,
+            id="0" * 32,
+        )
+        with common.db:
+            hub.save(e)
+            admin.change(
+                dict(
+                    action="trust",
+                    password=hub.PASSWORD,
+                    name="Oracle",
+                    id=e["n"] + e["id"],
+                    days=1,
+                ),
+                "s",
+                hub.PASSWORD,
+                hub.keys,
+            )
+            common.put("chat", "123")
+            hub.save(dict(e, id="1" * 32, t=int(time.time())))
+            self.assertEqual(len(self.pending()), 0)
+            self.assertEqual(
+                common.db.execute(
+                    "select count(*) from alerts where k='trusted'"
+                ).fetchone()[0],
+                1,
+            )
+            for i, edit in enumerate(
+                [
+                    dict(ip="192.0.2.11"),
+                    dict(n="dev-vm"),
+                    dict(info=e["info"].replace("root", "ubuntu")),
+                    dict(info=e["info"][:-1] + "B"),
+                ],
+                2,
+            ):
+                hub.save(dict(e, id=str(i) * 32, **edit))
+            self.assertEqual(len(self.pending()), 4)
+            self.assertFalse(admin.trusted(e["n"], e["ip"], e["info"], now + 86402))
+            admin.change(
+                dict(action="revoke", password=hub.PASSWORD, id=1),
+                "s",
+                hub.PASSWORD,
+                hub.keys,
+            )
+            self.assertFalse(admin.trusted(e["n"], e["ip"], e["info"], now))
+            self.assertEqual(hub.save(dict(e, k="trusted")), 400)
+
+    def test_local_only(self):
+        fp = "SHA256:" + "b" * 43
+        with patch.object(agent, "TRUST", {"root@10.0.2.7@" + fp}):
+            agent.ssh(
+                "Accepted publickey for root from 10.0.2.7 port 22 ssh2: ED25519 " + fp,
+                int(time.time()),
+            )
+        self.assertEqual(self.pending(), [])
+        self.assertEqual(
+            common.db.execute("select count(*) from local_log").fetchone()[0], 1
+        )
+
+    def test_mute_scope(self):
+        import admin
+
+        with common.db:
+            admin.change(
+                dict(action="mute", password=hub.PASSWORD, muted=["dev-vm:scan"]),
+                "s",
+                hub.PASSWORD,
+                hub.keys,
+            )
+            common.put("chat", "123")
+            for n in hub.keys:
+                hub.save(
+                    dict(
+                        t=int(time.time()),
+                        k="scan",
+                        n=n,
+                        ip="192.0.2.1",
+                        id="f" * 32,
+                        info="test",
+                    )
+                )
+            self.assertEqual(len(self.pending()), 2)
+            with self.assertRaises(ValueError):
+                admin.change(
+                    dict(action="mute", password=hub.PASSWORD, muted=["dev-vm:login"]),
+                    "s",
+                    hub.PASSWORD,
+                    hub.keys,
+                )
+
+    def test_totp_rfc6238_replay(self):
+        import admin, base64
+
+        seed = base64.b32encode(b"12345678901234567890").decode()
+        self.assertEqual(admin.otp(seed, 59 // 30), "287082")
+        with patch.object(admin.time, "time", return_value=59):
+            self.assertTrue(admin.check_code(seed, "287082"))
+            self.assertFalse(admin.check_code(seed, "287082"))
+
+    def test_mfa_recovery(self):
+        import admin
+
+        admin.attempts.clear()
+
+        def change(action, **kwargs):
+            return admin.change(
+                dict(action=action, password=hub.PASSWORD, **kwargs),
+                "id",
+                hub.PASSWORD,
+                hub.keys,
+            )
+
+        seed = change("begin")["secret"]
+        code = admin.otp(seed, int(time.time()) // 30)
+        backup = change("enable", code=code)["backup"]
+        self.assertEqual(
+            admin.authenticate(dict(password=hub.PASSWORD, code=code), hub.PASSWORD), ""
+        )
+        sid = admin.authenticate(dict(password=hub.PASSWORD, code=backup), hub.PASSWORD)
+        self.assertTrue(admin.valid(sid))
+        self.assertFalse(
+            admin.authenticate(dict(password=hub.PASSWORD, code=backup), hub.PASSWORD)
+        )
+        with self.assertRaises(PermissionError):
+            change("disable")
+        admin.change(
+            dict(action="disable", password=hub.PASSWORD), sid, hub.PASSWORD, hub.keys
+        )
+        self.assertFalse(admin.valid(sid))
+        admin.attempts.clear()
+
+    def test_idle_and_throttle(self):
+        import admin
+
+        admin.attempts.clear()
+        sid = admin.authenticate(dict(password=hub.PASSWORD), hub.PASSWORD)
+        admin.sessions[sid][1] -= 1801
+        self.assertFalse(admin.valid(sid))
+        for _ in range(10):
+            self.assertFalse(admin.authenticate({}, hub.PASSWORD))
+        with self.assertRaises(TimeoutError):
+            admin.authenticate({}, hub.PASSWORD)
+        admin.attempts.clear()
+
+    def test_review_filters(self):
+        import admin
+
+        with common.db:
+            common.db.execute(
+                "insert into alerts values(?,?,?,?,?,?)",
+                ("event", int(time.time()), "dev-vm", "file", "", "demo"),
+            )
+            admin.change(
+                dict(action="review", id="event", done=True), "", hub.PASSWORD, hub.keys
+            )
+        self.assertEqual(hub.snapshot(status="open")["items"], [])
+        self.assertEqual(hub.snapshot(status="done")["ids"], ["event"])
+
+    def test_http_auth(self):
+        import threading, http.client
+
+        s = hub.BoundedServer(("127.0.0.1", 0), hub.Web)
+        self.addCleanup(s.server_close)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.shutdown)
+
+        def send(path, body, headers, status):
+            c = http.client.HTTPConnection("127.0.0.1", s.server_port, timeout=5)
+            c.request("POST", path, body, headers)
+            r = c.getresponse()
+            r.read()
+            c.close()
+            self.assertEqual(r.status, status)
+            return r.getheader("Set-Cookie")
+
+        headers = {"Origin": "https://" + hub.DOMAIN, "X-Guard": "1"}
+        send("/api", "", headers, 401)
+        send("/login", "{}", {}, 403)
+        cookie = send("/login", json.dumps({"password": hub.PASSWORD}), headers, 200)
+        self.assertIn("HttpOnly; Secure; SameSite=Strict", cookie)
+        headers["Cookie"] = cookie.split(";")[0]
+        send("/api", "", headers, 200)
+        send("/api", "", dict(headers, Origin="https://elsewhere.invalid"), 403)
+        send("/logout", "{}", headers, 200)
+        send("/api", "", headers, 401)
+        send(
+            "/ingest",
+            '{"n":"dev-vm"}',
+            {"Authorization": "Bearer " + hub.keys["oracle-main"]},
+            403,
+        )
+        send("/telegram", "{}", {}, 403)
+
+    def test_ban_resume(self):
+        path = Path("fail2ban.log")
+        path.write_text("[sshd] Ban 192.0.2.1\n")
+        with patch.object(agent, "watch", side_effect=lambda folder, fn, only: fn()):
+            agent.bans(".")
+            self.assertEqual(len(self.pending()), 0)
+            with path.open("a") as f:
+                f.write("[sshd] Ban 192.0.2.2\n")
+            agent.bans(".")
+            agent.bans(".")
+            self.assertEqual([r["ip"] for r in self.pending()], ["192.0.2.2"])
+
+    def test_old_db_migration(self):
+        # Original table structure, with shared Agent and Hub storage fields.
+        import sqlite3
+
+        common.db.close()
+        Path("alerts.sqlite").unlink()
+        d = sqlite3.connect("alerts.sqlite")
+        d.executescript("""
+        create table kv(k text primary key,v text);
+        insert into kv values('chat','123'),('cur','saved'),('hook','secret');
+        create table alerts(id text primary key,t integer,n text,k text,ip text,info text);
+        insert into alerts values('legacy',1,'oracle-main','file','','ok');
+        create table queue(id integer primary key autoincrement,body text);
+        insert into queue(body) values('{}');
+        """)
+        d.close()
+        common.init()
+        self.addCleanup(common.db.close)
+        self.assertEqual(common.get("cur"), "saved")
+        self.assertEqual(common.get("chat"), "123")
+        self.assertEqual(common.get("hook"), "secret")
+        self.assertEqual(self.pending(), [{}])
+        self.assertEqual(
+            common.db.execute("select id from alerts").fetchone()[0], "legacy"
+        )
+
+    def test_reenable_mfa_after_recovery(self):
+        import admin
+
+        admin.attempts.clear()
+        def apply(action, **kwargs):
+            with common.db:
+                return admin.change(
+                    dict(action=action, password=hub.PASSWORD, **kwargs),
+                    "session", hub.PASSWORD, hub.keys,
+                )
+        with patch.object(admin.time, "time", return_value=1800000000):
+            seed = apply("begin")["secret"]
+            apply("enable", code=admin.otp(seed, 60000000))
+        with patch.object(admin.time, "time", return_value=1800000030):
+            apply("disable", code=admin.otp(seed, 60000001))
+            # Also support databases from a build that left an empty otp_step.
+            with common.db:
+                common.put("otp_step", "")
+            new = apply("begin")["secret"]
+            apply("enable", code=admin.otp(new, 60000001))
+            self.assertEqual(common.get("otp"), new)
+            self.assertEqual(common.get("enroll"), "")
+            self.assertFalse(admin.check_code(new, admin.otp(new, 60000001)))
+
+    def test_journal_batch_checkpoint(self):
+        now = int(time.time())
+        msg = "Invalid user bad from 192.0.2.15 port 34"
+        agent.process_batch([])
+        agent.process_batch([(msg, now, str(i)) for i in range(4)])
+        self.assertEqual(common.get("cur"), "3")
+        self.assertEqual(self.pending(), [])
+        with patch.object(agent, "put", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                agent.process_batch([(msg, now, "4")])
+        self.assertEqual(common.get("cur"), "3")
+        self.assertEqual(self.pending(), [])
+        agent.process_batch([(msg, now, "4"), (None, now, "5")])
+        self.assertEqual(common.get("cur"), "5")
+        self.assertEqual([x["k"] for x in self.pending()], ["scan"])
+
+    def test_journal_mixed_trust_transaction(self):
+        fp = "SHA256:" + "z" * 43
+        now = int(time.time())
+        msg = "Accepted publickey for root from {} port 22 ssh2: ED25519 " + fp
+        rows = [(msg.format(ip), now, ip) for ip in ("192.0.2.10", "192.0.2.11")]
+        with patch.object(agent, "TRUST", {"root@192.0.2.11@" + fp}):
+            with patch.object(agent, "put", side_effect=RuntimeError):
+                with self.assertRaises(RuntimeError):
+                    agent.process_batch(rows)
+            self.assertEqual(self.pending(), [])
+            self.assertEqual(common.db.execute("select count(*) from local_log").fetchone()[0], 0)
+            agent.process_batch(rows)
+        self.assertEqual([x["ip"] for x in self.pending()], ["192.0.2.10"])
+        self.assertEqual(common.db.execute("select count(*) from local_log").fetchone()[0], 1)
+
+    def test_counts_window_boundaries(self):
+        now = int(time.time())
+        with common.db:
+            for i, (node, t) in enumerate([
+                ("dev-vm", now - 86400), ("dev-vm", now - 86399),
+                ("dev-vm", now), ("quynhdx", now), ("quynhdx", now + 1),
+            ]):
+                common.db.execute("insert into alerts values(?,?,?,?,?,?)",
+                                  (str(i), t, node, "scan", "", ""))
+        for node, expected in [("dev-vm", 2), ("", 3), ("oracle-main", 0)]:
+            d = hub.snapshot(node, until=now)
+            self.assertEqual(sum(d["stats"].values()), expected)
+            self.assertEqual(len(d["items"]), expected)
+            self.assertEqual(sum(d["bins"]), expected)
+
+    def test_encoding_preference(self):
+        self.assertTrue(hub.accepts_gzip("br, gzip;q=0.8"))
+        self.assertFalse(hub.accepts_gzip("gzip;q=0, br"))
+        self.assertFalse(hub.accepts_gzip("br"))

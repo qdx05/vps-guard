@@ -1,5 +1,11 @@
+import admin
 import base64
+import hashlib
+import threading
+import http.cookies
+import gzip
 import hmac
+import ipaddress
 import json
 import re
 import secrets
@@ -10,6 +16,12 @@ import common
 from common import clean, env, get, lock, post, put, queue, sendloop, stamp, start
 
 PAGE = Path(__file__).with_name("dash.html").read_bytes()
+SCRIPT_HASH = base64.b64encode(
+    hashlib.sha256(
+        PAGE.split(b"<script>")[1].split(b"</script>")[0].replace(b"\r\n", b"\n")
+    ).digest()
+).decode()
+COMPRESSED = gzip.compress(PAGE, compresslevel=6)
 import http.server
 import urllib.parse
 
@@ -21,8 +33,21 @@ keys = {
     "quynhdx": env["VG_QDX"],
     "dev-vm": env["VG_DEV"],
 }
-if min(map(len, [PASSWORD, *keys.values()])) < 24 or len(set(keys.values())) != 3:
-    raise RuntimeError("Use different generated keys")
+
+
+def validate(password, agents):
+    if len(password) < 24:
+        raise RuntimeError("VG_PASSWORD needs at least 24 characters")
+    for name, key in agents.items():
+        if len(key) < 32:
+            raise RuntimeError("Agent key needs at least 32 characters: " + name)
+    if password in agents.values():
+        raise RuntimeError("Use a separate VG_PASSWORD")
+    if len(set(agents.values())) != len(agents):
+        raise RuntimeError("VG_LOCAL, VG_QDX and VG_DEV must be distinct")
+
+
+validate(PASSWORD, keys)
 if not re.fullmatch("[a-z0-9.-]+", DOMAIN):
     raise RuntimeError("Check domain")
 LABEL = {
@@ -32,6 +57,7 @@ LABEL = {
     "file": "Thay đổi tệp",
     "health": "Lỗi giám sát",
     "docker": "Container mới",
+    "trusted": "SSH tin cậy",
 }
 
 
@@ -44,7 +70,21 @@ def tg(method, body):
     return res["result"]
 
 
+def private_login(ip, info):
+    try:
+        addr = ipaddress.ip_address(ip)
+        ip = str(
+            ipaddress.ip_network((addr, 24 if addr.version == 4 else 48), strict=False)
+        )
+    except ValueError:
+        ip = "—"
+    return ip, re.sub(r"SHA256:([A-Za-z0-9+/]{6})[A-Za-z0-9+/=]+", r"SHA256:\1…", info)
+
+
 def deliver(msg):
+    with lock:
+        if msg["chat"] != get("chat"):
+            return
     tg(
         "sendMessage",
         {"chat_id": msg["chat"], "text": msg["text"][:3800], "protect_content": True},
@@ -59,6 +99,7 @@ def note(s):
 def save(e):
     if (
         e["k"] not in LABEL
+        or e["k"] == "trusted"
         or not isinstance(e["t"], int)
         or not all(
             isinstance(e[k], str) and len(e[k]) <= 260 for k in ["id", "ip", "info"]
@@ -67,24 +108,33 @@ def save(e):
         return 400
     if not re.fullmatch("[0-9a-f]{32}", e["id"]):
         return 400
-    if abs(time.time() - e["t"]) > 2592000:
+    if e["t"] < time.time() - 2592000 or e["t"] > time.time() + 300:
+        print("Ignored alert outside time window", e["n"], flush=True)
         return 200
     clean()
+    kind = e["k"]
+    if kind == "login" and admin.trusted(e["n"], e["ip"], e["info"], e["t"]):
+        kind = "trusted"
     r = common.db.execute(
         "insert or ignore into alerts values(?,?,?,?,?,?)",
-        (e["n"] + e["id"], e["t"], e["n"], e["k"], e["ip"], e["info"]),
+        (e["n"] + e["id"], e["t"], e["n"], kind, e["ip"], e["info"]),
     )
     if r.rowcount:
+        if kind == "trusted" or e["n"] + ":" + kind in json.loads(get("muted", "[]")):
+            return 200
         print("Alert", e["n"], e["k"], flush=True)
+        ip, info = e["ip"], e["info"]
+        if e["k"] == "login":
+            ip, info = private_login(ip, info)
         note(
             "🛡 "
             + e["n"]
             + " · "
             + LABEL[e["k"]]
             + "\n"
-            + e["ip"]
+            + ip
             + " "
-            + e["info"]
+            + info
             + "\n"
             + stamp(e["t"])
             + " VN"
@@ -92,34 +142,74 @@ def save(e):
     return 200
 
 
-def snapshot(n="", h=24):
-    q = " where t>=? and (?='' or n=?)"
-    args = (time.time() - h * 3600, n, n)
-    totals = dict(
-        common.db.execute("select k,count(*) from alerts" + q + " group by k", args)
-    )
-    step = h * 150
-    end = int(time.time())
+def last_seen():
+    return {
+        node: common.db.execute(
+            "select max(t) from alerts where n=?", (node,)
+        ).fetchone()[0]
+        for node in keys
+    }
+
+
+def totals(sql, args):
+    # Bounded range per type on (k,t) or (n,k,t), including sparse windows.
+    return {
+        kind: common.db.execute(
+            "select count(*)" + sql + " and k=?", [*args, kind]
+        ).fetchone()[0]
+        for kind in LABEL
+    }
+
+
+def snapshot(
+    n="", h=24, kind="", search="", page=0, until=None, status="", export=False
+):
+    now = int(time.time())
+    end = min(now, until or now)
+    sql = " from alerts where t>? and t<=?"
+    args = [end - h * 3600, end]
+    if n:
+        sql += " and n=?"
+        args.append(n)
+    counts = totals(sql, args)
     bins = [0] * 24
-    for idx, num in common.db.execute(
-        "select (? - t)/?,count(*) from alerts" + q + " and k=? group by 1",
-        (end, step, *args, "scan"),
+    for i, total in common.db.execute(
+        "select (? - t)/?,count(*)" + sql + " and k='scan' group by 1",
+        [end, h * 150, *args],
     ):
-        bins[23 - min(23, max(0, idx))] += num
-    recent = list(
-        common.db.execute(
-            "select t,n,k,ip,info from alerts"
-            + q
-            + " order by t desc,rowid desc limit 200",
-            args,
+        bins[23 - i] = total
+    if kind:
+        sql += " and k=?"
+        args.append(kind)
+    if search:
+        sql += " and (instr(ip,?) or instr(lower(info),lower(?)) or instr(n,lower(?)))"
+        args.extend([search] * 3)
+    if status in ("open", "done"):
+        sql += (
+            " and id "
+            + ("not " if status == "open" else "")
+            + "in (select id from reviewed)"
         )
-    )
-    last = dict(common.db.execute("select n,max(t) from alerts group by n"))
+    size = 1000 if export else 25
+    rows = common.db.execute(
+        "select t,n,k,ip,info,id,id in (select id from reviewed)"
+        + sql
+        + " order by t desc,rowid desc limit ? offset ?",
+        [*args, size + 1, page * size],
+    ).fetchall()
     return dict(
+        ids=[r[5] for r in rows[:size]],
+        reviewed=[bool(r[6]) for r in rows[:size]],
+        mfa=bool(get("otp")),
+        failure=get("failure"),
         bins=bins,
-        items=[[stamp(t), a, LABEL.get(k, k), ip, s] for t, a, k, ip, s in recent],
-        stats={LABEL[k]: totals.get(k, 0) for k in LABEL},
-        nodes={a: stamp(last[a]) if a in last else "Chưa có cảnh báo" for a in keys},
+        items=[r[:5] for r in rows[:size]],
+        more=len(rows) > size,
+        end=end,
+        labels=LABEL,
+        stats={LABEL[k]: counts.get(k, 0) for k in LABEL},
+        nodes=last_seen(),
+        pending=common.db.execute("select count(*) from queue").fetchone()[0],
         chat=bool(get("chat")),
     )
 
@@ -143,6 +233,10 @@ def botupdate(u):
         and int(get("expiry", "0")) > time.time()
         and hmac.compare_digest(text.encode(), ("/start " + get("pair")).encode())
     ):
+        if get("chat") != cid:
+            # Never deliver queued private messages to a previously paired account.
+            common.db.execute("delete from queue")
+        admin.audit("Đã ghép Telegram")
         put("chat", cid)
         put("pair", "")
         note("✅ VPS Guard đã kết nối. /nodes · /status · /ssh · /attack · /banned")
@@ -151,24 +245,30 @@ def botupdate(u):
     if get("chat") != cid or not text.startswith("/"):
         return
     put("last_update", uid)
-    d = snapshot()
     if text == "/nodes":
         note(
             "Cảnh báo gần nhất • VN\n"
-            + "\n".join(a + " · " + t for a, t in d["nodes"].items())
+            + "\n".join(
+                a + " · " + (stamp(t) if t else "Chưa có cảnh báo")
+                for a, t in last_seen().items()
+            )
         )
     elif text in ("/status", "/security"):
+        now = int(time.time())
+        counts = totals(" from alerts where t>? and t<=?", [now - 86400, now])
         note(
             "Trong 24 giờ\n"
-            + "\n".join(k + " · " + str(v) for k, v in d["stats"].items())
+            + "\n".join(v + " · " + str(counts.get(k, 0)) for k, v in LABEL.items())
         )
     elif text in ("/ssh", "/attack", "/banned"):
         k = {"/ssh": "login", "/attack": "scan", "/banned": "ban"}[text]
         note(
             "\n".join(
-                " ".join([stamp(t), a, ip, s])
+                " ".join(
+                    [stamp(t), a, *(private_login(ip, s) if k == "login" else (ip, s))]
+                )
                 for t, a, ip, s in common.db.execute(
-                    "select t,n,ip,info from alerts where k=? order by t desc limit 8",
+                    "select t,n,ip,info from alerts where k=? order by t desc,rowid desc limit 8",
                     (k,),
                 )
             )
@@ -178,10 +278,12 @@ def botupdate(u):
         note("/nodes /status /ssh /attack /banned")
 
 
-def pair():
+def pair(sid):
     bot = tg("getMe", {})["username"]
     nonce = secrets.token_urlsafe(24)
     with lock, common.db:
+        if not admin.valid(sid):
+            raise PermissionError()
         secret = get("hook") or secrets.token_hex(32)
         put("hook", secret)
     tg(
@@ -194,9 +296,26 @@ def pair():
         },
     )
     with lock, common.db:
+        if not admin.valid(sid) or get("hook") != secret:
+            raise PermissionError()
         put("pair", nonce)
         put("expiry", str(int(time.time()) + 300))
     return {"url": "https://t.me/" + bot + "?start=" + nonce}
+
+
+def accepts_gzip(header):
+    for item in header.lower().split(","):
+        encoding, *params = item.strip().split(";")
+        if encoding.strip() == "gzip":
+            for param in params:
+                key, _, val = param.strip().partition("=")
+                if key.strip() == "q":
+                    try:
+                        return 0 < float(val) <= 1
+                    except ValueError:
+                        return False
+            return True
+    return False
 
 
 class Web(http.server.BaseHTTPRequestHandler):
@@ -207,12 +326,28 @@ class Web(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def reply(self, obj, status=200):
+    def reply(self, obj, status=200, cookie=None):
         html = obj is PAGE
-        data = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
+        data = obj if isinstance(obj, bytes) else json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
         self.send_response(status)
-        if status == 401:
-            self.send_header("WWW-Authenticate", 'Basic realm="Guard"')
+        if cookie is not None:
+            self.send_header(
+                "Set-Cookie",
+                f"__Host-vg={cookie}; Path=/; Max-Age={admin.SESSION if cookie else 0}; HttpOnly; Secure; SameSite=Strict",
+            )
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header(
+            "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+        )
+        self.send_header("Vary", "Accept-Encoding")
+        if (
+            len(data) > 1200
+            and accepts_gzip(self.headers.get("Accept-Encoding", ""))
+            and (html or len(data) >= 2048)
+        ):
+            data = COMPRESSED if html else gzip.compress(data, compresslevel=1)
+            self.send_header("Content-Encoding", "gzip")
         self.send_header(
             "Content-Type", "text/html; charset=utf-8" if html else "application/json"
         )
@@ -220,7 +355,7 @@ class Web(http.server.BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+            f"default-src 'none'; connect-src 'self'; script-src 'sha256-{SCRIPT_HASH}'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         )
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -266,23 +401,91 @@ class Web(http.server.BaseHTTPRequestHandler):
                 with lock, common.db:
                     botupdate(u)
                 return self.reply({})
-            if not hmac.compare_digest(
-                auth, b"Basic " + base64.b64encode(("admin:" + PASSWORD).encode())
+            if not postmethod and p == "/":
+                return self.reply(PAGE)
+            if (
+                not postmethod
+                or self.headers.get("X-Guard") != "1"
+                or self.headers.get("Origin") != "https://" + DOMAIN
             ):
-                return self.reply({}, 401)
-            if not postmethod:
-                if p == "/":
-                    return self.reply(PAGE)
-                if p == "/api":
-                    q = urllib.parse.parse_qs(path.query)
-                    n = q.get("node", [""])[0]
-                    h = int(q.get("h", ["24"])[0])
-                    with lock:
-                        d = snapshot(n, h if h in (24, 168, 720) else 24)
-                    return self.reply(d)
+                return self.reply({}, 403)
+            jar = http.cookies.SimpleCookie(self.headers.get("Cookie", ""))
+            sid = jar["__Host-vg"].value if "__Host-vg" in jar else ""
+            if p == "/login":
+                data = self.body(2048)
+                with lock, common.db:
+                    new = admin.authenticate(data, PASSWORD)
+                    if new:
+                        admin.sessions.pop(sid, None)
+                        admin.recovered.discard(sid)
+                    elif (
+                        len(admin.attempts) >= 5
+                        and time.time() - int(get("login_warning", "0")) >= 900
+                    ):
+                        put("login_warning", str(int(time.time())))
+                        admin.audit("Nhiều lần đăng nhập Dashboard thất bại")
+                if not new:
+                    return self.reply(
+                        {"error": "Mật khẩu hoặc mã xác thực chưa đúng."}, 401
+                    )
+                return self.reply({"ok": True}, cookie=new)
+            with lock:
+                authorized = admin.valid(sid)
+            if not authorized:
+                return self.reply({}, 401, cookie="")
+            if p == "/logout":
+                with lock:
+                    admin.sessions.pop(sid, None)
+                    admin.recovered.discard(sid)
+                return self.reply({}, cookie="")
+            if p == "/manage":
+                data = self.body(4096)
+                with lock, common.db:
+                    if not admin.valid(sid):
+                        raise PermissionError()
+                    result = admin.change(data, sid, PASSWORD, keys)
+                    if data["action"] == "settings":
+                        result["recoverySession"] = sid in admin.recovered
+                return self.reply(result)
+            if p == "/api":
+                query = path.query
+                if postmethod:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 <= length <= 4096:
+                        return self.reply({}, 400)
+                    query = self.rfile.read(length).decode()
+                q = urllib.parse.parse_qs(query)
+                n = q.get("node", [""])[0]
+                h = int(q.get("h", ["24"])[0])
+                kind = q.get("kind", [""])[0]
+                search = q.get("q", [""])[0].strip()[:100]
+                page = max(0, min(100000, int(q.get("page", ["0"])[0])))
+                until = int(q.get("until", ["0"])[0])
+                if (n and n not in keys) or (kind and kind not in LABEL):
+                    return self.reply({}, 400)
+                with lock:
+                    d = snapshot(
+                        n,
+                        h if h in (24, 168, 720) else 24,
+                        kind,
+                        search,
+                        page,
+                        until,
+                        q.get("status", [""])[0],
+                        q.get("export", [""])[0] == "1",
+                    )
+                return self.reply(d)
             elif self.headers.get("X-Guard") == "1":
                 if p == "/pair":
-                    return self.reply(pair())
+                    data = self.body(2048)
+                    with lock:
+                        admin.limit()
+                        if not hmac.compare_digest(
+                            data.get("password", "").encode(), PASSWORD.encode()
+                        ):
+                            raise PermissionError()
+                        admin.attempts.pop()
+                    return self.reply(pair(sid))
                 if p == "/test":
                     with lock:
                         cid = get("chat")
@@ -296,9 +499,20 @@ class Web(http.server.BaseHTTPRequestHandler):
                     )
                     return self.reply({"ok": True})
             self.reply({}, 404)
+        except TimeoutError:
+            self.reply({"error": "Quá nhiều lần thử. Đợi 60 giây rồi thử lại."}, 429)
+        except PermissionError:
+            self.reply({"error": "Kiểm tra mật khẩu và mã xác thực."}, 403)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
         except Exception as e:
             print("HTTP error", type(e).__name__, flush=True)
-            self.reply({"error": "Kiểm tra token bot, HTTPS và domain."}, 400)
+            self.reply(
+                {
+                    "error": "Không xử lý được yêu cầu. Kiểm tra cấu hình hoặc dữ liệu đã nhập."
+                },
+                400,
+            )
 
     def body(self, limit):
         size = int(self.headers.get("Content-Length", 0))
@@ -307,7 +521,27 @@ class Web(http.server.BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(size))
 
 
+class BoundedServer(http.server.ThreadingHTTPServer):
+    slots = threading.BoundedSemaphore(20)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
 def run():
     start(lambda: sendloop(deliver))
     print("Hub listening on 9187", flush=True)
-    http.server.ThreadingHTTPServer(("0.0.0.0", 9187), Web).serve_forever()
+    BoundedServer(("0.0.0.0", 9187), Web).serve_forever()

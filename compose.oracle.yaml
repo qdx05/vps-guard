@@ -40,6 +40,8 @@ services:
       VG_JOURNAL_GID: "101"
       VG_HUB: "http://hub:9187"
       VG_TRUST: ${VG_TRUST:-}
+      VG_SCAN_LIMIT: "${VG_SCAN_LIMIT:-5}"
+      VG_SCAN_HOURS: "${VG_SCAN_HOURS:-6}"
     volumes:
       - /data/security-monitor/push-lite/agent:/state
       - /etc/machine-id:/machine:ro
