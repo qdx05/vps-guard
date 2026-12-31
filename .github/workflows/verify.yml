@@ -1,0 +1,28 @@
+name: Verify VPS Guard without building images
+on:
+  push:
+    branches: ['review/vps-guard-2']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify locked dependencies and test locally
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/guard"
+          source "$RUNNER_TEMP/guard/bin/activate"
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements.txt
+          python -m pip check
+          python -B -m unittest discover -s tests -v
+          python -B tests/live_http.py -v
+      - name: Check Compose syntax only
+        run: |
+          set -euo pipefail
+          export VG_PASSWORD=demo VG_TOKEN=demo VG_DOMAIN=example.com VG_LOCAL=demo VG_QDX=demo VG_DEV=demo VG_HUB=https://example.com
+          for f in compose/*.yaml compose.*.yaml; do docker compose -f "$f" config --quiet; done
