@@ -31,8 +31,18 @@ if (
     raise RuntimeError("Invalid Hub or key")
 
 
+USER_AGENT = "VPS-Guard-Agent/2.1 (+https://github.com/qdx05/vps-guard)"
+
+
+def ingest(payload):
+    return post(
+        URL + "/ingest", payload,
+        {"Authorization": "Bearer " + KEY, "User-Agent": USER_AGENT},
+    )
+
+
 def deliver(event):
-    if post(URL + "/ingest", event, {"Authorization": "Bearer " + KEY}) != b"OK":
+    if ingest(event) != b"OK":
         raise ValueError("wrong endpoint")
 
 

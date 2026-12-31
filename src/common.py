@@ -1,8 +1,12 @@
 import json
 import os
 import sqlite3
+import re
+import ssl
+from functools import lru_cache
 import threading
 import time
+from urllib.error import HTTPError
 import urllib.request as req
 from datetime import datetime, timedelta, timezone
 
@@ -49,6 +53,9 @@ def init():
     CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT,t INTEGER,info TEXT);
     CREATE TABLE IF NOT EXISTS local_log(t INTEGER,identity TEXT);
     CREATE TABLE IF NOT EXISTS queue(id INTEGER PRIMARY KEY AUTOINCREMENT,body TEXT);
+    CREATE TABLE IF NOT EXISTS quarantine(
+        id INTEGER PRIMARY KEY, body TEXT NOT NULL, reason TEXT, created INTEGER
+    );
     CREATE TABLE IF NOT EXISTS fail(ip TEXT,t INTEGER);
     CREATE INDEX IF NOT EXISTS failed ON fail(ip,t);
     CREATE INDEX IF NOT EXISTS fail_time ON fail(t);
@@ -81,7 +88,7 @@ def put(k, v):
 
 
 def queue(data):
-    db.execute("insert into queue(body) values(?)", (json.dumps(data),))
+    db.execute("insert into queue(body) values(?)", (json.dumps(data, separators=(",", ":")),))
     removed = db.execute(
         "delete from queue where id<=(select max(id)-5000 from queue)"
     ).rowcount
@@ -90,38 +97,76 @@ def queue(data):
     wake.set()
 
 
+def describe_error(exc):
+    # Never log the URL, response body, credentials, or arbitrary header values.
+    code = getattr(exc, "code", None)
+    if not isinstance(code, int):
+        return type(exc).__name__
+    headers = getattr(exc, "headers", None) or {}
+    result = f"HTTP {code}"
+    marker = headers.get("X-VPS-Guard-Error", "")
+    if marker in ("auth", "node"):
+        result += " Hub:" + marker
+    elif code == 403:
+        result += " source unconfirmed"
+    ray = headers.get("CF-Ray", "")
+    if re.fullmatch(r"[0-9a-fA-F]{8,32}(?:-[A-Za-z0-9]{3,8})?", ray):
+        result += " CF-Ray=" + ray
+    if headers.get("CF-Mitigated") == "challenge":
+        result += " Cloudflare challenge"
+    return result
+
+
+def next_delivery():
+    # Release the shared DB lock at least every 64 rejects during recovery.
+    while True:
+        held = 0
+        item = None
+        with lock, db:
+            for _ in range(64):
+                row = db.execute(
+                    "select id,body from queue order by id limit 1"
+                ).fetchone()
+                if not row:
+                    wake.clear()
+                    break
+                try:
+                    data = json.loads(row[1])
+                    if not isinstance(data, dict):
+                        raise ValueError()
+                except (ValueError, TypeError, RecursionError):
+                    reason = "bad-json"
+                else:
+                    if not NODE or data.get("n") == NODE:
+                        item = (row[0], data)
+                        break
+                    reason = "wrong-node"
+                db.execute("insert into quarantine(id,body,reason,created) values(?,?,?,?)",
+                           (*row, reason, int(time.time())))
+                db.execute("delete from queue where id=?", (row[0],))
+                held += 1
+        if held:
+            print("Quarantined", held, "records. Check run.py queue", flush=True)
+        if item or not row:
+            return item
+
+
 def sendloop(deliver):
     delay = 5
     while True:
-        with lock:
-            item = db.execute(
-                "select id,body from queue order by id limit 1"
-            ).fetchone()
-            if not item:
-                wake.clear()
+        item = next_delivery()
         if not item:
             wake.wait()
             continue
         try:
-            deliver(json.loads(item[1]))
+            deliver(item[1])
         except Exception as exc:
-            print(
-                "Delivery failed",
-                type(exc).__name__,
-                getattr(exc, "code", ""),
-                "retry in",
-                delay,
-                flush=True,
-            )
+            reason = describe_error(exc)
+            if isinstance(exc, HTTPError):
+                exc.close()
+            print("Delivery failed", reason, "retry in", delay, flush=True)
             with lock, db:
-                put(
-                    "failure",
-                    stamp(time.time())
-                    + " · "
-                    + type(exc).__name__
-                    + " "
-                    + str(getattr(exc, "code", "")),
-                )
+                put("failure", stamp(time.time()) + " · " + reason)
             time.sleep(delay)
             delay = min(1800, delay * 2)
             continue
@@ -139,15 +184,22 @@ class NoRedirect(req.HTTPRedirectHandler):
         return None
 
 
+@lru_cache(maxsize=1)
+def tls_context():
+    # Load the system trust store once per process, only on the first HTTPS send.
+    return ssl.create_default_context()
+
+
 def post(url, data, headers=None):
     r = req.Request(
         url,
-        json.dumps(data).encode(),
+        json.dumps(data, separators=(",", ":")).encode(),
         {"Content-Type": "application/json", **(headers or {})},
     )
-    with req.build_opener(req.ProxyHandler({}), NoRedirect).open(
-        r, timeout=18
-    ) as response:
+    handlers = [req.ProxyHandler({}), NoRedirect]
+    if r.type == "https":
+        handlers.append(req.HTTPSHandler(context=tls_context()))
+    with req.build_opener(*handlers).open(r, timeout=18) as response:
         return response.read(1048576)
 
 

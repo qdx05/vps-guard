@@ -1,4 +1,5 @@
 import admin
+import sqlite3
 import base64
 import hashlib
 import threading
@@ -318,6 +319,19 @@ def accepts_gzip(header):
     return False
 
 
+def ready():
+    if not lock.acquire(timeout=0.25):
+        return False
+    try:
+        common.db.execute("select id from queue limit 1").fetchone()
+        common.db.execute("select rowid from alerts limit 1").fetchone()
+        return True
+    except sqlite3.Error:
+        return False
+    finally:
+        lock.release()
+
+
 class Web(http.server.BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
@@ -326,10 +340,12 @@ class Web(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def reply(self, obj, status=200, cookie=None):
+    def reply(self, obj, status=200, cookie=None, ingest_error=None):
         html = obj is PAGE
         data = obj if isinstance(obj, bytes) else json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
         self.send_response(status)
+        if ingest_error:
+            self.send_header("X-VPS-Guard-Error", ingest_error)
         if cookie is not None:
             self.send_header(
                 "Set-Cookie",
@@ -359,7 +375,14 @@ class Web(http.server.BaseHTTPRequestHandler):
         )
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def do_HEAD(self):
+        if self.path.split("?", 1)[0] in ("/health", "/ready"):
+            self.handle_one(False)
+        else:
+            self.reply({}, 404)
 
     def do_GET(self):
         self.handle_one(False)
@@ -371,6 +394,10 @@ class Web(http.server.BaseHTTPRequestHandler):
         try:
             path = urllib.parse.urlsplit(self.path)
             p = path.path
+            if not postmethod and p in ("/health", "/ready"):
+                if p == "/ready" and not ready():
+                    return self.reply({"status": "unavailable"}, 503)
+                return self.reply({"status": "ok"})
             auth = self.headers.get("Authorization", "").encode()
             if postmethod and p == "/ingest":
                 n = next(
@@ -382,10 +409,14 @@ class Web(http.server.BaseHTTPRequestHandler):
                     None,
                 )
                 if not n:
-                    return self.reply({}, 403)
+                    return self.reply({}, 403, ingest_error="auth")
                 e = self.body(4096)
                 if e["n"] != n:
-                    return self.reply({}, 403)
+                    return self.reply({}, 403, ingest_error="node")
+                if e == {"n": n, "probe": True}:
+                    if not ready():
+                        return self.reply({}, 503)
+                    return self.reply({"ready": True})
                 with lock, common.db:
                     code = save(e)
                 return self.reply(b"OK", code)

@@ -495,3 +495,123 @@ class TestGuard(unittest.TestCase):
         self.assertTrue(hub.accepts_gzip("br, gzip;q=0.8"))
         self.assertFalse(hub.accepts_gzip("gzip;q=0, br"))
         self.assertFalse(hub.accepts_gzip("br"))
+
+    def test_quarantine_survives_restart_and_keeps_valid_event(self):
+        import diagnostics
+        with common.db:
+            common.queue({"n": "quynhdx", "id": "old"})
+            common.db.execute("insert into queue(body) values('invalid')")
+            common.queue({"n": "dev-vm", "id": "next"})
+        original = common.db.execute("select id,body from queue order by id limit 2").fetchall()
+        self.assertEqual(common.next_delivery()[1]["id"], "next")
+        common.db.close()
+        common.init()
+        self.addCleanup(common.db.close)
+        self.assertEqual(common.db.execute(
+            "select id,body from quarantine order by id").fetchall(), original)
+        self.assertEqual(diagnostics.report(common.db), 2)
+        self.assertEqual(self.pending(), [{"n": "dev-vm", "id": "next"}])
+        with patch.object(diagnostics, "agent_check") as probe:
+            self.assertEqual(diagnostics.check("queue"), 0)
+            probe.assert_not_called()
+
+    def test_retry_keeps_events_and_safe_ray(self):
+        from urllib.error import HTTPError
+        error = HTTPError("https://example.invalid/private", 403, "private",
+                          {"CF-Ray": "12345678abcdefad-SIN", "Server": "cloudflare",
+                           "Authorization": "private"}, None)
+        with common.db:
+            common.queue({"n": "dev-vm", "id": "new"})
+        with patch.object(common.time, "sleep", side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                common.sendloop(lambda e: (_ for _ in ()).throw(error))
+        self.assertEqual(len(self.pending()), 1)
+        self.assertEqual(common.next_delivery()[1]["id"], "new")
+        self.assertIn("CF-Ray=12345678abcdefad-SIN", common.get("failure"))
+        self.assertNotIn("private", common.get("failure"))
+        self.assertNotIn("Hub:", common.get("failure"))
+
+    def test_idle_and_hub_queue(self):
+        with patch.object(common, "NODE", ""):
+            with common.db:
+                common.queue({"chat": "123", "text": "example"})
+            self.assertEqual(common.next_delivery()[1]["chat"], "123")
+            with common.db:
+                common.db.execute("delete from queue")
+            self.assertIsNone(common.next_delivery())
+            self.assertFalse(common.wake.is_set())
+
+    def test_health_and_doctor_http(self):
+        import http.client
+        import threading
+        import diagnostics
+        from urllib.error import HTTPError
+
+        s = hub.BoundedServer(("127.0.0.1", 0), hub.Web)
+        self.addCleanup(s.server_close)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.shutdown)
+        url = "http://127.0.0.1:" + str(s.server_port)
+
+        def request(method, path):
+            conn = http.client.HTTPConnection("127.0.0.1", s.server_port, timeout=3)
+            conn.request(method, path)
+            r = conn.getresponse()
+            data = r.read()
+            conn.close()
+            self.assertEqual(r.getheader("Cache-Control"), "no-store")
+            return r.status, data
+
+        for path in ("/health", "/ready"):
+            self.assertEqual(request("GET", path), (200, b'{"status":"ok"}'))
+            self.assertEqual(request("HEAD", path), (200, b""))
+        with patch.object(hub, "ready", return_value=False):
+            self.assertEqual(request("GET", "/ready")[0], 503)
+            self.assertEqual(request("GET", "/health")[0], 200)
+        with patch.object(agent, "URL", url), patch.object(
+            agent, "post", wraps=common.post
+        ) as post:
+            with patch("diagnostics.Path.read_text", return_value="fake"), patch(
+                "diagnostics.glob.iglob", return_value=iter(["alerts.sqlite"])
+            ), patch("diagnostics.os.access", return_value=True):
+                self.assertEqual(diagnostics.check("doctor"), 0)
+            probe = {"n": agent.NODE, "probe": True}
+            self.assertEqual(json.loads(agent.ingest(probe)), {"ready": True})
+            self.assertTrue(post.call_args.args[2]["User-Agent"].startswith("VPS-Guard-Agent/2.1"))
+            for key, reason in [("other", "auth"), (hub.keys["quynhdx"], "node")]:
+                with patch.object(agent, "KEY", key):
+                    with self.assertRaises(HTTPError) as error:
+                        agent.ingest(probe)
+                    self.assertEqual(error.exception.code, 403)
+                    self.assertIn("Hub:" + reason, common.describe_error(error.exception))
+                    error.exception.close()
+            self.assertEqual(common.db.execute("select count(*) from alerts").fetchone()[0], 0)
+            self.assertEqual(self.pending(), [])
+            event = dict(n=agent.NODE, t=int(time.time()), k="login", ip="192.0.2.4",
+                         info="demo", id="d"*32)
+            agent.deliver(event)
+            agent.deliver(event)
+            self.assertEqual(len(hub.snapshot()["items"]), 1)
+            self.assertEqual(post.call_args.args[2]["User-Agent"], agent.USER_AGENT)
+
+    def test_ready_missing_table(self):
+        self.assertTrue(hub.ready())
+        with common.db:
+            common.db.execute("drop table queue")
+        self.assertFalse(hub.ready())
+
+    def test_backlog_recovery(self):
+        with common.db:
+            for i in range(97):
+                common.queue({"n": "quynhdx", "i": i})
+            common.queue({"n": agent.NODE, "i": 97})
+        self.assertEqual(common.next_delivery()[1]["i"], 97)
+        self.assertEqual(common.db.execute("select count(*) from quarantine").fetchone()[0], 97)
+        self.assertEqual(len(self.pending()), 1)
+
+    def test_tls_context_reuse(self):
+        import ssl
+        ctx = common.tls_context()
+        self.assertIs(ctx, common.tls_context())
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(ctx.check_hostname)
