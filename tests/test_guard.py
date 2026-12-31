@@ -521,12 +521,12 @@ class TestGuard(unittest.TestCase):
                           {"CF-Ray": "12345678abcdefad-SIN", "Server": "cloudflare",
                            "Authorization": "private"}, None)
         with common.db:
-            common.queue({"n": "dev-vm", "id": "new"})
+            common.queue(dict(n="dev-vm", id="a"*32, t=1, ip="", info="", k="ban"))
         with patch.object(common.time, "sleep", side_effect=InterruptedError):
             with self.assertRaises(InterruptedError):
                 common.sendloop(lambda e: (_ for _ in ()).throw(error))
         self.assertEqual(len(self.pending()), 1)
-        self.assertEqual(common.next_delivery()[1]["id"], "new")
+        self.assertEqual(common.next_delivery()[1]["id"], "a"*32)
         self.assertIn("CF-Ray=12345678abcdefad-SIN", common.get("failure"))
         self.assertNotIn("private", common.get("failure"))
         self.assertNotIn("Hub:", common.get("failure"))
@@ -615,3 +615,84 @@ class TestGuard(unittest.TestCase):
         self.assertIs(ctx, common.tls_context())
         self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(ctx.check_hostname)
+
+    def backlog(self, count):
+        rows = [dict(n=agent.NODE, k="ban", id=f"{i:032x}", t=int(time.time()),
+                     ip="192.0.2.1", info="sshd") for i in range(count)]
+        with common.db:
+            for row in rows:
+                common.queue(row)
+        return rows
+
+    def test_backlog_http(self):
+        import threading
+        from urllib.error import HTTPError
+        import contextlib, io
+        server = hub.BoundedServer(("127.0.0.1", 0), hub.Web)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        rows = self.backlog(97)
+        with patch.object(agent, "URL", f"http://127.0.0.1:{server.server_port}"), patch.object(
+            agent, "post", wraps=common.post
+        ) as post, contextlib.redirect_stdout(io.StringIO()):
+            while item := common.next_delivery(validate=True):
+                common.flush_item(item, agent.deliver, agent.deliver_batch)
+            self.assertEqual(post.call_count, 4)
+            sizes = [len(call.args[1].get("events", [None])) for call in post.call_args_list]
+            self.assertEqual(sizes, [32, 32, 32, 1])
+            agent.deliver_batch(rows[:32])
+            self.assertEqual(common.db.execute("select count(*) from alerts").fetchone()[0], 97)
+            self.assertEqual(self.pending(), [])
+            fresh = dict(rows[0], id="e"*32)
+            for bad, code in [(dict(fresh,n="quynhdx"),403), (dict(fresh,k="bad"),400)]:
+                with self.assertRaises(HTTPError) as err:
+                    agent.deliver_batch([fresh, bad])
+                self.assertEqual(err.exception.code, code)
+                err.exception.close()
+            self.assertEqual(common.db.execute("select count(*) from alerts").fetchone()[0], 97)
+
+    def test_ack_and_fallback(self):
+        from urllib.error import HTTPError
+        rows = self.backlog(4)
+        first = common.next_delivery(validate=True)
+        with patch.object(agent, "ingest", return_value=b"OK"):
+            with self.assertRaises(ValueError):
+                common.flush_item(first, agent.deliver, agent.deliver_batch)
+        self.assertEqual(self.pending(), rows)
+        for code in (403, 429, 503, 400, 413):
+            error = HTTPError("https://example.invalid", code, "", {}, None)
+            with patch.object(agent, "ingest", side_effect=[error, b"OK"]):
+                first = common.next_delivery(validate=True)
+                if code in (400, 413):
+                    self.assertIsNone(common.flush_item(first, agent.deliver, agent.deliver_batch))
+                    rows.pop(0)
+                else:
+                    with self.assertRaises(HTTPError):
+                        common.flush_item(first, agent.deliver, agent.deliver_batch)
+                self.assertEqual(self.pending(), rows)
+                error.close()
+
+    def test_batch_does_not_cross_bad_rows(self):
+        rows = self.backlog(2)
+        with common.db:
+            common.queue(dict(rows[0], n="oracle-main"))
+            common.queue(dict(rows[0], k="invalid"))
+            common.queue(dict(rows[0], id="e"*32))
+        first = common.next_delivery(validate=True)
+        self.assertEqual(len(common.pending_batch(first)), 2)
+        with patch.object(agent, "ingest", return_value=b"BATCH-OK"):
+            common.flush_item(first, agent.deliver, agent.deliver_batch)
+        self.assertEqual(common.next_delivery(validate=True)[1]["id"], "e"*32)
+        self.assertEqual(common.db.execute("select count(*) from quarantine").fetchone()[0], 2)
+
+    def test_batch_max_bytes(self):
+        with common.db:
+            for i in range(32):
+                common.queue(dict(n=agent.NODE, k="ban", id=f"{i:032x}", t=1,
+                                  ip="192.0.2.1", info="🔥"*240))
+        first = common.next_delivery(validate=True)
+        items = common.pending_batch(first)
+        self.assertLess(len(items), 32)
+        data = {"n": agent.NODE, "events": [row for _, row in items]}
+        self.assertLessEqual(len(json.dumps(data, separators=(",", ":"))), common.MAX_BODY)

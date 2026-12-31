@@ -14,10 +14,14 @@ def report(db):
     count = db.execute("select count(*) from queue").fetchone()[0]
     held = db.execute("select count(*) from quarantine").fetchone()[0]
     dropped = db.execute("select v from kv where k='dropped'").fetchone()
-    print("VPS Guard 2.1 | Node", common.NODE or "Hub", "pending", count, "quarantined", held,
+    print(f"VPS Guard {common.VERSION} | Node", common.NODE or "Hub", "pending", count, "quarantined", held,
           "dropped", int(dropped[0]) if dropped else 0)
     for reason, total in db.execute("select reason,count(*) from quarantine group by reason"):
-        print("Held", reason if reason in ("bad-json", "wrong-node") else "other", total)
+        print("Held", reason if reason in ("bad-json", "wrong-node", "bad-event") else "other", total)
+    if count:
+        error = db.execute("select v from kv where k='failure'").fetchone()
+        if error and error[0]:
+            print("Previous delivery error", error[0][:160])
     return held
 
 
@@ -43,6 +47,7 @@ def agent_check():
 def check(command):
     try:
         with closing(sqlite3.connect("file:alerts.sqlite?mode=ro", uri=True, timeout=3)) as db:
+            db.execute("BEGIN")
             held = report(db)
         if command == "queue":
             return 0

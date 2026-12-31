@@ -31,7 +31,7 @@ if (
     raise RuntimeError("Invalid Hub or key")
 
 
-USER_AGENT = "VPS-Guard-Agent/2.1 (+https://github.com/qdx05/vps-guard)"
+USER_AGENT = f"VPS-Guard-Agent/{common.VERSION} (+https://github.com/qdx05/vps-guard)"
 
 
 def ingest(payload):
@@ -46,14 +46,20 @@ def deliver(event):
         raise ValueError("wrong endpoint")
 
 
+def deliver_batch(events):
+    reply = ingest({"n": NODE, "events": events})
+    if reply != b"BATCH-OK":
+        raise ValueError("missing batch acknowledgement")
+
+
 def event(k, ip="", info="", t=None):
     with lock, common.db:
+        clean()
         record(k, ip, info, t)
 
 
 def record(k, ip="", info="", t=None):
     t = t or int(time.time())
-    clean()
     if k == "fail":
         if common.db.execute(
             "select 1 from cooldown where k=? and t>?", ("scan" + ip, t - SPAN)
@@ -124,6 +130,7 @@ def process_batch(rows):
     if not rows:
         return
     with lock, common.db:
+        clean()
         for message, timestamp, _ in rows:
             if message:
                 ssh(message, timestamp, record)
@@ -269,6 +276,7 @@ def bans(logdir="/logs"):
                     except ValueError:
                         continue
                     with lock, common.db:
+                        clean()
                         record("ban", ip, "sshd")
                         put("ban_cursor", f"{ino}:{offset}")
             with lock, common.db:
@@ -298,13 +306,14 @@ def filewatch(p):
             old = get(p)
             put(p, h)
             if old and old != h:
+                clean()
                 record("file", info=path.basename(p) + " thay đổi")
 
     watch(p, check)
 
 
 def run():
-    start(lambda: sendloop(deliver))
+    start(lambda: sendloop(deliver, deliver_batch))
     start(bans)
     for p in ["/host-passwd"] + glob.glob("/keys/*"):
         if path.isfile(p):

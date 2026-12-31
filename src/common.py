@@ -10,6 +10,9 @@ from urllib.error import HTTPError
 import urllib.request as req
 from datetime import datetime, timedelta, timezone
 
+VERSION = "2.1.1"
+BATCH_LIMIT = 32
+MAX_BODY = 32768
 env = os.environ
 NODE = env.get("VG_NODE", "")
 state = "/state"
@@ -117,7 +120,7 @@ def describe_error(exc):
     return result
 
 
-def next_delivery():
+def next_delivery(validate=False):
     # Release the shared DB lock at least every 64 rejects during recovery.
     while True:
         held = 0
@@ -137,10 +140,13 @@ def next_delivery():
                 except (ValueError, TypeError, RecursionError):
                     reason = "bad-json"
                 else:
-                    if not NODE or data.get("n") == NODE:
+                    if NODE and data.get("n") != NODE:
+                        reason = "wrong-node"
+                    elif validate and not valid_alert(data):
+                        reason = "bad-event"
+                    else:
                         item = (row[0], data)
                         break
-                    reason = "wrong-node"
                 db.execute("insert into quarantine(id,body,reason,created) values(?,?,?,?)",
                            (*row, reason, int(time.time())))
                 db.execute("delete from queue where id=?", (row[0],))
@@ -151,15 +157,71 @@ def next_delivery():
             return item
 
 
-def sendloop(deliver):
+def valid_alert(e):
+    return (
+        isinstance(e, dict)
+        and e.get("k") in ("login", "scan", "ban", "file", "health", "docker")
+        and type(e.get("t")) is int
+        and all(isinstance(e.get(k), str) and len(e[k]) <= 260
+                for k in ("id", "ip", "info"))
+        and bool(re.fullmatch("[0-9a-f]{32}", e["id"]))
+    )
+
+
+def pending_batch(first):
+    # Read only what is already queued. Never hold the lock during network I/O.
+    items = [first]
+    size = 128 + len(json.dumps(first[1], separators=(",", ":")))
+    with lock:
+        rows = db.execute(
+            "select id,body from queue where id>? order by id limit ?",
+            (first[0], BATCH_LIMIT - 1),
+        ).fetchall()
+    for ident, body in rows:
+        try:
+            data = json.loads(body)
+        except (ValueError, TypeError, RecursionError):
+            break
+        if not valid_alert(data) or data.get("n") != NODE:
+            break
+        size += 1 + len(json.dumps(data, separators=(",", ":")))
+        if size > MAX_BODY:
+            break
+        items.append((ident, data))
+    return items
+
+
+def flush_item(item, deliver, batch=None):
+    items = pending_batch(item) if batch else [item]
+    if len(items) == 1:
+        deliver(item[1])
+    else:
+        try:
+            batch([row[1] for row in items])
+        except HTTPError as exc:
+            if exc.code not in (400, 413):
+                raise
+            # Older Hub or a reverse proxy with a smaller body limit.
+            exc.close()
+            deliver(item[1])
+            items = [item]
+            batch = None
+    with lock, db:
+        if get("failure"):
+            put("failure", "")
+        db.executemany("delete from queue where id=?", ((i,) for i, _ in items))
+    return batch
+
+
+def sendloop(deliver, batch=None):
     delay = 5
     while True:
-        item = next_delivery()
+        item = next_delivery(validate=bool(NODE))
         if not item:
             wake.wait()
             continue
         try:
-            deliver(item[1])
+            batch = flush_item(item, deliver, batch)
         except Exception as exc:
             reason = describe_error(exc)
             if isinstance(exc, HTTPError):
@@ -171,10 +233,6 @@ def sendloop(deliver):
             delay = min(1800, delay * 2)
             continue
         delay = 5
-        with lock, db:
-            if get("failure"):
-                put("failure", "")
-            db.execute("delete from queue where id=?", (item[0],))
         if not NODE:
             time.sleep(1.1)
 

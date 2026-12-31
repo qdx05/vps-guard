@@ -1,6 +1,12 @@
-# VPS Guard 2.1 | Oracle, quynhdx và dev-vm
+# VPS Guard 2.1.1 | Oracle, quynhdx và dev-vm
 
 Dashboard và cảnh báo Telegram cho ba máy Ubuntu. Hub và Agent dùng chung image GHCR. Agent chỉ gửi sự kiện cần xử lý, không gửi heartbeat. Dashboard cập nhật khi mở hoặc khi bạn thao tác.
+
+## Gửi sự kiện sau khi gián đoạn
+
+Agent 2.1.1 gửi ngay khi có sự kiện. Nếu hàng đợi đã có nhiều bản ghi, mỗi yêu cầu có tối đa 32 sự kiện và 32 KiB. Không chờ gom thêm. Quy tắc xác thực áp dụng cho từng sự kiện. Hub ghi cả nhóm trong một giao dịch và khử trùng theo máy và ID. Khi không nhận đúng phản hồi BATCH-OK, Agent giữ nhóm để thử lại. Khi Hub cũ hoặc proxy trả 400 hay 413 cho nhóm, Agent chuyển sang gửi từng sự kiện tới khi khởi động lại. Hub vẫn hỗ trợ Agent cũ. Tốc độ gửi Telegram không thay đổi.
+
+Thứ tự nâng cấp khuyến nghị là Oracle rồi hai máy phụ. Không có biến mới. Bản ghi vượt thời hạn lưu 30 ngày hoặc đi trước giờ Hub quá 5 phút vẫn bị Hub bỏ qua theo quy tắc cũ. Kiểm tra đồng hồ nếu có cảnh báo Ignored alert outside time window.
 
 ## Kiểm tra theo yêu cầu
 
@@ -9,8 +15,8 @@ Nâng Hub Oracle trước, sau đó kéo cùng phiên bản cho các Agent. Gi�
 - GET hoặc HEAD /health trả HTTP 200 khi Hub phản hồi. GET hoặc HEAD /ready kiểm tra thêm khả năng đọc bảng queue và alerts của SQLite. HTTP 503 khi không đọc được hoặc không lấy được khóa trong 250 ms. Hai đường dẫn chỉ trả trạng thái chung. Không xác nhận trạng thái từng Agent, khả năng ghi đĩa hoặc kết nối Telegram.
 - Trong Terminal container chạy `python3 /opt/guard/run.py queue` để xem số bản ghi đang chờ, cách ly và đã loại khi đầy. Không gửi yêu cầu mạng.
 - Chạy `python3 /opt/guard/run.py doctor` để xem các số liệu trên và kiểm tra thêm. Trên Hub, lệnh gọi /ready qua localhost. Trên Agent, lệnh kiểm tra quyền đọc file journal và Fail2ban, rồi gửi một yêu cầu xác thực tới POST /ingest. Hub 2.1 kiểm tra khóa, tên máy và SQLite, không ghi sự kiện hoặc gửi Telegram. Hub 2.0 chưa hỗ trợ yêu cầu thử này. Mã thoát 0 khi đạt và 1 khi có lỗi. Kiểm tra thành công không xóa bản ghi bị cách ly.
-- Agent khai báo User-Agent VPS-Guard-Agent/2.1 kèm URL dự án. Với HTTP 403, Hub:auth nghĩa là Hub không nhận được khóa hợp lệ, Hub:node nghĩa là tên máy không khớp khóa. Với source unconfirmed, đối chiếu CF-Ray trong Cloudflare Security Events nếu có. Có Ray ID chưa khẳng định Cloudflare chặn. User-Agent chỉ để định danh ứng dụng, không dùng làm bằng chứng xác thực.
-- Agent chuyển bản ghi sai tên máy hoặc JSON hỏng sang bảng quarantine trong cùng giao dịch SQLite trước khi gửi bản ghi kế tiếp. Không tự sửa nguồn gốc, không gửi lại hay tự xóa các bản ghi này. Giữ thư mục dữ liệu riêng cho từng máy. Khi có bản ghi bị cách ly, đối chiếu cấu hình và lịch sử triển khai. Các lỗi HTTP vẫn giữ nguyên bản ghi để thử lại. Khi hàng chờ vượt 5.000 mục, giới hạn cũ vẫn áp dụng.
+- Agent khai báo User-Agent VPS-Guard-Agent/2.1.1 kèm URL dự án. Với HTTP 403, Hub:auth nghĩa là Hub không nhận được khóa hợp lệ, Hub:node nghĩa là tên máy không khớp khóa. Với source unconfirmed, đối chiếu CF-Ray trong Cloudflare Security Events nếu có. Có Ray ID chưa khẳng định Cloudflare chặn. User-Agent chỉ để định danh ứng dụng, không dùng làm bằng chứng xác thực.
+- Agent chuyển bản ghi sai tên máy, sai định dạng sự kiện hoặc JSON hỏng sang bảng quarantine trong cùng giao dịch SQLite trước khi gửi bản ghi kế tiếp. Không tự sửa nguồn gốc, không gửi lại hay tự xóa các bản ghi này. Giữ thư mục dữ liệu riêng cho từng máy. Khi có bản ghi bị cách ly, đối chiếu cấu hình và lịch sử triển khai. Các lỗi HTTP vẫn giữ nguyên bản ghi để thử lại. Khi hàng chờ vượt 5.000 mục, giới hạn cũ vẫn áp dụng.
 
 ## Nâng cấp từ bản đang chạy
 

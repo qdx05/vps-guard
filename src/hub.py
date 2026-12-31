@@ -98,16 +98,7 @@ def note(s):
 
 
 def save(e):
-    if (
-        e["k"] not in LABEL
-        or e["k"] == "trusted"
-        or not isinstance(e["t"], int)
-        or not all(
-            isinstance(e[k], str) and len(e[k]) <= 260 for k in ["id", "ip", "info"]
-        )
-    ):
-        return 400
-    if not re.fullmatch("[0-9a-f]{32}", e["id"]):
+    if not common.valid_alert(e):
         return 400
     if e["t"] < time.time() - 2592000 or e["t"] > time.time() + 300:
         print("Ignored alert outside time window", e["n"], flush=True)
@@ -410,13 +401,26 @@ class Web(http.server.BaseHTTPRequestHandler):
                 )
                 if not n:
                     return self.reply({}, 403, ingest_error="auth")
-                e = self.body(4096)
+                e = self.body(common.MAX_BODY)
                 if e["n"] != n:
                     return self.reply({}, 403, ingest_error="node")
                 if e == {"n": n, "probe": True}:
                     if not ready():
                         return self.reply({}, 503)
                     return self.reply({"ready": True})
+                if "events" in e:
+                    events = e["events"]
+                    if (set(e) != {"n", "events"} or not isinstance(events, list)
+                            or not 1 <= len(events) <= common.BATCH_LIMIT
+                            or not all(common.valid_alert(x) for x in events)):
+                        return self.reply({}, 400)
+                    if any(x.get("n") != n for x in events):
+                        return self.reply({}, 403, ingest_error="node")
+                    with lock, common.db:
+                        for event in events:
+                            if save(event) != 200:
+                                raise ValueError("batch rejected")
+                    return self.reply(b"BATCH-OK")
                 with lock, common.db:
                     code = save(e)
                 return self.reply(b"OK", code)
