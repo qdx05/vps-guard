@@ -3,6 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#101d30" />
     <title>VPS Guard · Quản lý bảo mật</title>
     <style>
       * {
@@ -623,6 +627,8 @@
       <form id="login" class="login stack">
         <div class="brand">VPS Guard</div>
         <h1>Đăng nhập quản trị</h1>
+        <button type="button" id="quick" class="primary" hidden>Đăng nhập bằng Face ID / Passkey</button>
+        <small>Thiết lập passkey sau lần đăng nhập bằng mật khẩu trong mục Bảo mật.</small>
         <input hidden autocomplete="username" value="admin" />
         <label
           >Mật khẩu<input
@@ -640,7 +646,7 @@
             maxlength="64"
         /></label>
         <div class="notice" id="loginError" role="alert"></div>
-        <button class="primary">Đăng nhập</button>
+        <button>Đăng nhập bằng mật khẩu</button>
         <small>Phiên tự khóa sau 30 phút không thao tác.</small>
       </form>
     </div>
@@ -782,6 +788,12 @@
           </section>
         </div>
         <div id="security" hidden>
+          <section class="stack">
+            <h2>Face ID và passkey</h2>
+            <p>Dùng Face ID, Touch ID hoặc mã khóa thiết bị để đăng nhập thay cho mật khẩu và mã 2FA. Chỉ thêm passkey trên thiết bị bạn tin cậy.</p>
+            <div id="passkeyList"></div>
+            <div><button class="primary" id="newKey" disabled>Thêm passkey</button></div>
+          </section>
           <section class="stack">
             <h2>Xác thực hai bước</h2>
             <p id="factor"></p>
@@ -929,7 +941,7 @@
         modal.close();
         $("auth").hidden = false;
         $("app").hidden = true;
-        for (const k of ["rows", "pair", "entries", "audit", "content", "nodes", "cards", "matrix"])
+        for (const k of ["passkeyList", "rows", "pair", "entries", "audit", "content", "nodes", "cards", "matrix"])
           $(k).replaceChildren();
         $("q").value = query = "";
         $("login").reset();
@@ -958,6 +970,79 @@
         return d;
       }
       const manage = (action, args = {}) => api("/manage", { action, ...args });
+      const supportsKeys = window.isSecureContext && !!window.PublicKeyCredential && !!navigator.credentials;
+      $("quick").hidden = !supportsKeys;
+      const decode64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+      function encode64(buf) {
+        let s = "";
+        for (const byte of new Uint8Array(buf)) s += String.fromCharCode(byte);
+        return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      }
+      async function useKey(register, args = {}) {
+        const endpoint = register ? "/passkey/register" : "/passkey/login";
+        const { publicKey } = await api(endpoint, { step: "begin", password: args.password, code: args.code });
+        publicKey.challenge = decode64(publicKey.challenge);
+        if (register) publicKey.user.id = decode64(publicKey.user.id);
+        for (const item of publicKey.excludeCredentials || []) item.id = decode64(item.id);
+        let key;
+        try {
+          key = register ? await navigator.credentials.create({ publicKey })
+                         : await navigator.credentials.get({ publicKey });
+        } catch (e) {
+          if (e.name === "InvalidStateError") throw Error("Passkey này đã được đăng ký.");
+          throw Error("Chưa xác nhận passkey. Bạn có thể thử lại hoặc dùng mật khẩu.");
+        }
+        if (!key) throw Error("Thiết bị chưa trả về passkey.");
+        const response = {};
+        for (const name of ["clientDataJSON", "attestationObject", "authenticatorData", "signature", "userHandle"])
+          if (key.response[name]) response[name] = encode64(key.response[name]);
+        return api(endpoint, { name: args.name, step: "finish", credential: {
+          type: key.type, id: key.id, rawId: encode64(key.rawId), response,
+          clientExtensionResults: key.getClientExtensionResults(),
+        }});
+      }
+      $("quick").onclick = async () => {
+        $("quick").disabled = true;
+        $("loginError").textContent = "";
+        try {
+          await useKey(false);
+          $("login").reset();
+          navigate("overview");
+        } catch (e) {
+          $("loginError").textContent = e.message;
+        } finally { $("quick").disabled = false; }
+      };
+      function keyFields(root, register) {
+        const name = register ? field(root, "Tên passkey") : null;
+        if (name) { name.maxLength = 48; name.placeholder = "Ví dụ: iPhone cá nhân"; }
+        const code = model.mfa ? field(root, "Mã Authenticator mới (6 số)") : null;
+        if (code) { code.inputMode = "numeric"; code.autocomplete = "one-time-code"; }
+        return () => {
+          if (name && !name.value.trim()) throw Error("Hãy đặt tên cho passkey.");
+          return {name: name?.value.trim(), code: code?.value.trim() || ""};
+        };
+      }
+      $("newKey").onclick = () => confirmChange(
+        "Tạo passkey", "Xác nhận trên thiết bị. Nếu đã dùng mã 2FA để đăng nhập, hãy chờ mã tiếp theo.",
+        "addPasskey", {}, root => keyFields(root, true)
+      );
+      function renderKeys(d) {
+        $("newKey").disabled = !supportsKeys || d.recoverySession || d.passkeys.length >= 10;
+        $("passkeyList").replaceChildren();
+        if (!supportsKeys) add($("passkeyList"), "p", "Cần trình duyệt hỗ trợ passkey và HTTPS.");
+        if (d.recoverySession) add($("passkeyList"), "p", "Hãy hoàn tất khôi phục 2FA rồi đăng nhập lại.");
+        if (!d.passkeys.length) add($("passkeyList"), "small", "Chưa có passkey nào.");
+        for (const [id, name, created, used] of d.passkeys) {
+          const line = add($("passkeyList"), "div", "", "line stack");
+          const row = add(line, "div", "", "row");
+          add(row, "b", name);
+          button(row, "Thu hồi", () => confirmChange(
+            "Thu hồi passkey", name + " sẽ mất quyền đăng nhập trên mọi thiết bị đồng bộ. Tất cả phiên sẽ kết thúc.",
+            "revokePasskey", {id}, root => keyFields(root, false), () => location.reload()
+          ), "danger").disabled = d.recoverySession;
+          add(line, "small", "Tạo " + fmt(created, true) + (used ? " · Dùng gần nhất " + fmt(used,true) : " · Chưa dùng"));
+        }
+      }
       $("login").onsubmit = async (e) => {
         e.preventDefault();
         $("loginError").textContent = "";
@@ -1016,7 +1101,7 @@
             go.disabled = true;
             try {
               const data = { ...args, ...getExtra(), password: password.value };
-              const d = action === "pair" ? await api("/pair", data) : await manage(action, data);
+              const d = action === "addPasskey" ? await useKey(true, data) : action === "pair" ? await api("/pair", data) : await manage(action, data);
               if (done) {
                 done(d);
                 return;
@@ -1298,6 +1383,7 @@
           const d = await manage("settings");
           if (current !== seq) return;
           model = d;
+          renderKeys(d);
           $("enroll").disabled = false;
           $("mfa").textContent = d.mfa ? "Đã bật 2FA" : "Chưa bật 2FA";
           $("entries").replaceChildren();

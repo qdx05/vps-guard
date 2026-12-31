@@ -577,7 +577,7 @@ class TestGuard(unittest.TestCase):
                 self.assertEqual(diagnostics.check("doctor"), 0)
             probe = {"n": agent.NODE, "probe": True}
             self.assertEqual(json.loads(agent.ingest(probe)), {"ready": True})
-            self.assertTrue(post.call_args.args[2]["User-Agent"].startswith("VPS-Guard-Agent/2.1"))
+            self.assertTrue(post.call_args.args[2]["User-Agent"].startswith("VPS-Guard-Agent/2.2"))
             for key, reason in [("other", "auth"), (hub.keys["quynhdx"], "node")]:
                 with patch.object(agent, "KEY", key):
                     with self.assertRaises(HTTPError) as error:
@@ -696,3 +696,37 @@ class TestGuard(unittest.TestCase):
         self.assertLess(len(items), 32)
         data = {"n": agent.NODE, "events": [row for _, row in items]}
         self.assertLessEqual(len(json.dumps(data, separators=(",", ":"))), common.MAX_BODY)
+
+    def test_passkey_management(self):
+        import admin, passkeys
+        admin.attempts.clear()
+        sid = admin.authenticate(dict(password=hub.PASSWORD), hub.PASSWORD)
+        with common.db:
+            common.db.execute("insert into passkeys(ident,data,name,created,counter) values(?,?,?,?,?)",
+                              (b"test", b"test", "iPhone", 1, 0))
+            common.put("otp", "JBSWY3DPEHPK3PXP")
+        data = dict(password=hub.PASSWORD, id=1)
+        with self.assertRaises(PermissionError):
+            passkeys.check_password(data, hub.PASSWORD, sid)
+        self.assertEqual(len(admin.settings()["passkeys"]), 1)
+        with patch.object(admin.time, "time", return_value=1800000000), common.db:
+            data["code"] = admin.otp(common.get("otp"), 60000000)
+            passkeys.revoke(data, hub.PASSWORD, sid)
+        self.assertFalse(admin.valid(sid))
+        self.assertEqual(admin.settings()["passkeys"], [])
+        with self.assertRaises(PermissionError):
+            passkeys.check_password(data, hub.PASSWORD, sid)
+        admin.attempts.clear()
+
+    def test_flow_expiry(self):
+        import passkeys
+        passkeys.pending["stale"] = (0, None, {})
+        with self.assertRaises(PermissionError):
+            passkeys.finish(hub.DOMAIN, False, "", "stale", {})
+        self.assertNotIn("stale", passkeys.pending)
+
+    def test_favicon_assets(self):
+        self.assertIn(b'href="/favicon.svg"', hub.PAGE)
+        self.assertIn(b'link rel="apple-touch-icon"', hub.PAGE)
+        self.assertTrue(hub.ICONS["/apple-touch-icon.png"][1].startswith(b"\x89PNG"))
+        self.assertIn(b"<svg", hub.ICONS["/favicon.svg"][1])

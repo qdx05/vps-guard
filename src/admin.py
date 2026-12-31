@@ -28,6 +28,8 @@ def audit(action):
     common.db.execute("delete from audit where id <= (select max(id)-500 from audit)")
     if get("chat") and action.startswith(
         (
+            "Thêm passkey",
+            "Đăng nhập passkey",
             "Bật xác thực",
             "Tắt xác thực",
             "Đã dùng mã",
@@ -114,6 +116,10 @@ def authenticate(data, password):
         recovered.clear()
         audit("Đã dùng mã khôi phục một lần")
     attempts.pop()
+    return new_session(recovery, "Đăng nhập Dashboard")
+
+
+def new_session(recovery, action):
     valid("")
     if len(sessions) >= 6:
         oldest = next(iter(sessions))
@@ -123,7 +129,7 @@ def authenticate(data, password):
     sessions[sid] = [time.monotonic()] * 2
     if recovery:
         recovered.add(sid)
-    audit("Đăng nhập Dashboard")
+    audit(action)
     return sid
 
 
@@ -154,6 +160,9 @@ def settings():
         pending=common.db.execute("select count(*) from queue").fetchone()[0],
         mfa=bool(get("otp")),
         backup=bool(get("backup")),
+        passkeys=common.db.execute(
+            "select id,name,created,used from passkeys order by id desc"
+        ).fetchall(),
         rules=common.db.execute(
             "select id,node,identity,name,expires from trust order by id desc"
         ).fetchall(),

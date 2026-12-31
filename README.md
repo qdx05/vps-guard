@@ -1,6 +1,15 @@
-# VPS Guard 2.1.1 | Oracle, quynhdx và dev-vm
+# VPS Guard 2.2 | Oracle, quynhdx và dev-vm
 
 Dashboard và cảnh báo Telegram cho ba máy Ubuntu. Hub và Agent dùng chung image GHCR. Agent chỉ gửi sự kiện cần xử lý, không gửi heartbeat. Dashboard cập nhật khi mở hoặc khi bạn thao tác.
+
+## Face ID và passkey
+
+Mở đúng tên miền VG_DOMAIN qua HTTPS trên Safari. Sau khi đăng nhập bằng mật khẩu (kèm mã khi 2FA đã bật), chọn Bảo mật → Thêm passkey. Đặt tên, xác nhận bằng mật khẩu và mã Authenticator mới nếu dùng 2FA, sau đó lưu passkey theo hướng dẫn của thiết bị. Đăng xuất rồi chọn Đăng nhập bằng Face ID / Passkey. Nên kiểm tra đăng nhập dự phòng trước khi rời máy.
+
+- Passkey là phương thức đăng nhập riêng thay cho mật khẩu và mã TOTP. Thiết bị phải xác minh người dùng. iOS có thể dùng Face ID hoặc mật mã thiết bị. Dữ liệu sinh trắc học không được gửi về máy chủ.
+- Mỗi passkey có thể đồng bộ tới nhiều thiết bị. Thu hồi một passkey sẽ vô hiệu hóa các bản đồng bộ của khóa đó trên Hub và kết thúc mọi phiên. Việc đổi VG_PASSWORD không thu hồi passkey. Khi mất thiết bị, thu hồi các passkey liên quan trong Bảo mật và kiểm tra các thiết bị đã đồng bộ.
+- Có thể lưu tối đa 10 passkey. Liên kết theo tên miền. Đổi tên miền có thể cần tạo lại. Mã khôi phục dùng cho phương thức mật khẩu + 2FA. Phiên khôi phục không được sửa passkey.
+- Cập nhật trước hết trên Oracle. Agent không nhập thư viện WebAuthn khi chạy. Không cần biến mới hoặc cổng mới. Favicon và biểu tượng iOS phục vụ từ chính Hub.
 
 ## Gửi sự kiện sau khi gián đoạn
 
@@ -15,7 +24,7 @@ Nâng Hub Oracle trước, sau đó kéo cùng phiên bản cho các Agent. Gi�
 - GET hoặc HEAD /health trả HTTP 200 khi Hub phản hồi. GET hoặc HEAD /ready kiểm tra thêm khả năng đọc bảng queue và alerts của SQLite. HTTP 503 khi không đọc được hoặc không lấy được khóa trong 250 ms. Hai đường dẫn chỉ trả trạng thái chung. Không xác nhận trạng thái từng Agent, khả năng ghi đĩa hoặc kết nối Telegram.
 - Trong Terminal container chạy `python3 /opt/guard/run.py queue` để xem số bản ghi đang chờ, cách ly và đã loại khi đầy. Không gửi yêu cầu mạng.
 - Chạy `python3 /opt/guard/run.py doctor` để xem các số liệu trên và kiểm tra thêm. Trên Hub, lệnh gọi /ready qua localhost. Trên Agent, lệnh kiểm tra quyền đọc file journal và Fail2ban, rồi gửi một yêu cầu xác thực tới POST /ingest. Hub 2.1 kiểm tra khóa, tên máy và SQLite, không ghi sự kiện hoặc gửi Telegram. Hub 2.0 chưa hỗ trợ yêu cầu thử này. Mã thoát 0 khi đạt và 1 khi có lỗi. Kiểm tra thành công không xóa bản ghi bị cách ly.
-- Agent khai báo User-Agent VPS-Guard-Agent/2.1.1 kèm URL dự án. Với HTTP 403, Hub:auth nghĩa là Hub không nhận được khóa hợp lệ, Hub:node nghĩa là tên máy không khớp khóa. Với source unconfirmed, đối chiếu CF-Ray trong Cloudflare Security Events nếu có. Có Ray ID chưa khẳng định Cloudflare chặn. User-Agent chỉ để định danh ứng dụng, không dùng làm bằng chứng xác thực.
+- Agent khai báo User-Agent VPS-Guard-Agent/2.2 kèm URL dự án. Với HTTP 403, Hub:auth nghĩa là Hub không nhận được khóa hợp lệ, Hub:node nghĩa là tên máy không khớp khóa. Với source unconfirmed, đối chiếu CF-Ray trong Cloudflare Security Events nếu có. Có Ray ID chưa khẳng định Cloudflare chặn. User-Agent chỉ để định danh ứng dụng, không dùng làm bằng chứng xác thực.
 - Agent chuyển bản ghi sai tên máy, sai định dạng sự kiện hoặc JSON hỏng sang bảng quarantine trong cùng giao dịch SQLite trước khi gửi bản ghi kế tiếp. Không tự sửa nguồn gốc, không gửi lại hay tự xóa các bản ghi này. Giữ thư mục dữ liệu riêng cho từng máy. Khi có bản ghi bị cách ly, đối chiếu cấu hình và lịch sử triển khai. Các lỗi HTTP vẫn giữ nguyên bản ghi để thử lại. Khi hàng chờ vượt 5.000 mục, giới hạn cũ vẫn áp dụng.
 
 ## Nâng cấp từ bản đang chạy

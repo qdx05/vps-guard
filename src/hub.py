@@ -1,4 +1,5 @@
 import admin
+import passkeys
 import sqlite3
 import base64
 import hashlib
@@ -17,6 +18,10 @@ import common
 from common import clean, env, get, lock, post, put, queue, sendloop, stamp, start
 
 PAGE = Path(__file__).with_name("dash.html").read_bytes()
+ICONS = {
+    "/favicon.svg": ("image/svg+xml", Path(__file__).with_name("favicon.svg").read_bytes()),
+    "/apple-touch-icon.png": ("image/png", Path(__file__).with_name("apple-touch-icon.png").read_bytes()),
+}
 SCRIPT_HASH = base64.b64encode(
     hashlib.sha256(
         PAGE.split(b"<script>")[1].split(b"</script>")[0].replace(b"\r\n", b"\n")
@@ -331,10 +336,13 @@ class Web(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def reply(self, obj, status=200, cookie=None, ingest_error=None):
+    def reply(self, obj, status=200, cookie=None, ingest_error=None, challenge=None):
         html = obj is PAGE
         data = obj if isinstance(obj, bytes) else json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
         self.send_response(status)
+        if challenge is not None:
+            self.send_header("Set-Cookie", f"__Host-vg-flow={challenge}; Path=/; "
+                             f"Max-Age={passkeys.TTL if challenge else 0}; HttpOnly; Secure; SameSite=Strict")
         if ingest_error:
             self.send_header("X-VPS-Guard-Error", ingest_error)
         if cookie is not None:
@@ -362,7 +370,7 @@ class Web(http.server.BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header(
             "Content-Security-Policy",
-            f"default-src 'none'; connect-src 'self'; script-src 'sha256-{SCRIPT_HASH}'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            f"default-src 'none'; connect-src 'self'; img-src 'self'; script-src 'sha256-{SCRIPT_HASH}'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         )
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -370,7 +378,7 @@ class Web(http.server.BaseHTTPRequestHandler):
             self.wfile.write(data)
 
     def do_HEAD(self):
-        if self.path.split("?", 1)[0] in ("/health", "/ready"):
+        if self.path.split("?", 1)[0] in ("/health", "/ready", *ICONS):
             self.handle_one(False)
         else:
             self.reply({}, 404)
@@ -385,6 +393,17 @@ class Web(http.server.BaseHTTPRequestHandler):
         try:
             path = urllib.parse.urlsplit(self.path)
             p = path.path
+            if not postmethod and p in ICONS:
+                mime, icon = ICONS[p]
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Length", str(len(icon)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(icon)
+                return
             if not postmethod and p in ("/health", "/ready"):
                 if p == "/ready" and not ready():
                     return self.reply({"status": "unavailable"}, 503)
@@ -446,6 +465,24 @@ class Web(http.server.BaseHTTPRequestHandler):
                 return self.reply({}, 403)
             jar = http.cookies.SimpleCookie(self.headers.get("Cookie", ""))
             sid = jar["__Host-vg"].value if "__Host-vg" in jar else ""
+            if p in ("/passkey/login", "/passkey/register"):
+                data = self.body(32768)
+                register = p == "/passkey/register"
+                if data.get("step") == "begin":
+                    with lock, common.db:
+                        if register:
+                            passkeys.check_password(data, PASSWORD, sid)
+                        options, token = passkeys.begin(DOMAIN, register, sid)
+                    return self.reply(options, challenge=token)
+                if data.get("step") != "finish":
+                    return self.reply({}, 400)
+                token = jar["__Host-vg-flow"].value if "__Host-vg-flow" in jar else ""
+                with lock, common.db:
+                    new = passkeys.finish(DOMAIN, register, sid, token, data)
+                    if new:
+                        admin.sessions.pop(sid, None)
+                        admin.recovered.discard(sid)
+                return self.reply({"ok": True}, cookie=new, challenge="")
             if p == "/login":
                 data = self.body(2048)
                 with lock, common.db:
@@ -478,7 +515,11 @@ class Web(http.server.BaseHTTPRequestHandler):
                 with lock, common.db:
                     if not admin.valid(sid):
                         raise PermissionError()
-                    result = admin.change(data, sid, PASSWORD, keys)
+                    if data["action"] == "revokePasskey":
+                        passkeys.revoke(data, PASSWORD, sid)
+                        result = {}
+                    else:
+                        result = admin.change(data, sid, PASSWORD, keys)
                     if data["action"] == "settings":
                         result["recoverySession"] = sid in admin.recovered
                 return self.reply(result)

@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 import urllib.request as req
 from datetime import datetime, timedelta, timezone
 
-VERSION = "2.1.1"
+VERSION = "2.2"
 BATCH_LIMIT = 32
 MAX_BODY = 32768
 env = os.environ
@@ -51,6 +51,11 @@ def init():
     CREATE INDEX IF NOT EXISTS by_node ON alerts(n,t);
     CREATE INDEX IF NOT EXISTS by_kind ON alerts(k,t);
     CREATE INDEX IF NOT EXISTS node_kind_time ON alerts(n,k,t);
+    CREATE TABLE IF NOT EXISTS passkeys(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ident BLOB UNIQUE NOT NULL,
+        data BLOB NOT NULL, name TEXT NOT NULL, created INTEGER NOT NULL,
+        counter INTEGER NOT NULL, used INTEGER
+    );
     CREATE TABLE IF NOT EXISTS trust(id INTEGER PRIMARY KEY AUTOINCREMENT,node TEXT,identity TEXT,name TEXT,created INTEGER,expires INTEGER, UNIQUE(node,identity));
     CREATE TABLE IF NOT EXISTS reviewed(id TEXT PRIMARY KEY,t INTEGER);
     CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT,t INTEGER,info TEXT);
