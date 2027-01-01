@@ -39,6 +39,7 @@ jobs:
         run: |
           docker build --target agent -t agent-check .
           docker run --rm --network none -e VG_NODE=test -e VG_KEY=0123456789012345678901234567890123 -e VG_HUB=https://test.invalid --entrypoint python3 agent-check -B -c "import sys,os; sys.path.insert(0,'/opt/guard'); import agent,checks,diagnostics; assert not os.path.exists('/opt/guard/geo'); agent.c.CDLL('libsystemd.so.0')"
+          python3 -B tests/docker_smoke.py
           docker build -t guard-check .
           docker run --rm --network none --entrypoint python3 guard-check -B -c "import sys; sys.path.insert(0,'/opt/guard'); import location; assert location.doctor()"
           docker run --rm --network none --entrypoint python3 guard-check -B -c "import ctypes,sqlite3,ssl; ctypes.CDLL('libsystemd.so.0')"

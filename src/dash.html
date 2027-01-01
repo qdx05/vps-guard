@@ -1316,6 +1316,23 @@
           }
         });
       }
+      function setupMonitoring() {
+        show("Cấu hình giám sát");
+        add(box,"p","Áp dụng trên từng VPS Ubuntu. Giữ chung Compose Hub và Agent trên Oracle.");
+        add(box,"b","1 · Tài nguyên máy chủ");
+        add(box,"small","Thêm biến vào Agent rồi triển khai lại. Kiểm tra cục bộ mỗi phút, chỉ gửi khi có cảnh báo hoặc phục hồi.");
+        copyField("biến tài nguyên","VG_LIMITS=90,90,85",1);
+        add(box,"b","2 · Docker Events");
+        add(box,"small","Chạy một lần trong SSH trên máy chủ dùng Docker hệ thống. Kiểm tra lệnh trước khi chạy. Cài dịch vụ root đọc sự kiện và ghi vào journal. Tệp cũ nếu khác sẽ được sao lưu.");
+        const installEvents = "(\nset -eu\ntest -x /usr/bin/docker\nsudo -v\ntmp=$(mktemp)\ntrap 'rm -f \"$tmp\"' EXIT\ncat > \"$tmp\" <<'VG_UNIT'\n[Unit]\nDescription=VPS Guard local container event stream\nAfter=docker.service\nWants=docker.service\nStartLimitIntervalSec=0\n\n[Service]\nType=simple\nExecStartPre=-/usr/bin/docker ps --no-trunc --format \"VGDOCKER|snapshot|{{.Names}}|{{.ID}}|\"\nExecStart=/usr/bin/docker events --filter event=start --filter type=container --filter event=die --filter event=oom --filter event=health_status --filter \"event=health_status: healthy\" --filter \"event=health_status: unhealthy\" --filter event=restart --format \"VGDOCKER|{{.Action}}|{{.Actor.Attributes.name}}|{{.Actor.ID}}|{{index .Actor.Attributes \\\"exitCode\\\"}}\"\nRestart=always\nRestartSec=15\nStandardOutput=journal\nStandardError=journal\nNoNewPrivileges=yes\nProtectHome=true\nProtectSystem=strict\nPrivateTmp=true\nRestrictAddressFamilies=AF_UNIX\nEnvironment=DOCKER_CONFIG=/run/vps-guard-events\nRuntimeDirectory=vps-guard-events\n\n[Install]\nWantedBy=multi-user.target\nVG_UNIT\ntarget=/etc/systemd/system/vps-guard-events.service\nif sudo test -f \"$target\" && ! sudo cmp -s \"$tmp\" \"$target\"; then\n  sudo cp -p \"$target\" \"$target.bak-$(date +%s)\"\nfi\nsudo install -m 0644 \"$tmp\" \"$target\"\nsudo systemctl daemon-reload\nsudo systemctl enable vps-guard-events.service\nsudo systemctl restart vps-guard-events.service\nsudo systemctl is-active vps-guard-events.service\n)\n";
+        copyField("lệnh Docker Events",installEvents,6);
+        add(box,"b","3 · Theo dõi bổ sung");
+        add(box,"small","Tùy chọn. Thêm từng dòng vào volumes của Agent, cùng mức thụt lề với /var/log. Dòng đầu cần cgroup v2, Docker systemd và VG_LIMITS. Dòng sau theo dõi tệp .service mới ở cấp đầu. Chỉ bật nếu chấp nhận cho Agent đọc hai thư mục.");
+        copyField("volume tùy chọn","- /sys/fs/cgroup/system.slice:/host-cgroups:ro\n- /etc/systemd/system:/units:ro",3);
+        add(box,"b","4 · Đo tại máy");
+        add(box,"small","Chạy khi cần trên VPS. CPU và RAM tại thời điểm đo, mạng cộng dồn từ khi container chạy. Không có tác vụ định kỳ.");
+        copyField("lệnh đo", "sudo docker ps --filter ancestor=ghcr.io/qdx05/vps-guard:agent --filter ancestor=ghcr.io/qdx05/vps-guard:main -q | xargs -r sudo docker stats --no-stream\nsudo du -sh /data/security-monitor/push-lite/*",3);
+      }
       function provision(action, node="") {
         const fresh = action==="addNode";
         let name=node, gid="999";
@@ -1376,6 +1393,7 @@
             add(state,"small","Kiểm tra HTTPS "+(d.options.sites?"đã cấu hình":"tắt")+" · Sao lưu tự động "+(d.options.backup?"đã cấu hình":"tắt"));
             const [list,tools]=block(root,d.hosts.filter(r=>r[3]).length+" VPS được phép gửi");
             button(tools,"Làm mới",fleetView);
+            button(tools,"Cấu hình giám sát",setupMonitoring);
             button(tools,"Thêm VPS",()=>provision("addNode"),"primary");
             add(list,"p","Phiên bản Agent ghi nhận khi có sự kiện. Mốc thời gian là sự kiện gần nhất, không phải trạng thái online.");
             const filter=field(list,"Tìm máy");
@@ -1388,11 +1406,18 @@
               add(info,"b",node+(on?"":" · Đã thu hồi"));
               add(info,"small",(desc?desc+" · ":"")+fmt(t));
               add(info,"small",d.versions?.[node]?"Agent "+d.versions[node]:"Chưa nhận phiên bản");
+              const flags=d.watch?.[node] || [];
+              const features={ssh:"SSH",system:"Linux",ban:"Fail2ban",passwd:"Tài khoản",keys:"Khóa SSH",units:"Unit mới",limits:"Tài nguyên",docker:"Sự kiện Docker",apps:"RAM container"};
+              const observed=Object.entries(features).filter(([key])=>flags.includes(key)).map(([,v])=>v);
+              add(info,"small",observed.length?"Đã ghi nhận · "+observed.join(" · "):"Chưa nhận thông tin giám sát");
               const tools=add(row,"div","","flex");
               button(tools,"Chi tiết",()=>{
                 show(node);
                 add(box,"p",desc||"Máy chủ VPS");
                 add(box,"small","Agent "+(d.versions[node]||"chưa rõ")+" · Sự kiện gần nhất "+fmt(t,true));
+                add(box,"p","Theo lần gửi gần nhất. Chưa ghi nhận có thể do chưa bật hoặc chưa có dữ liệu.");
+                for(const [key,label] of Object.entries(features))
+                  add(box,"small",label+" · "+(flags.includes(key)?"Đã ghi nhận":"Chưa ghi nhận"));
                 for (const [label,kind] of [["Tất cả sự kiện",""],["Đăng nhập lạ","login"],["Sự cố hệ thống","system"],["Sự kiện Docker","container"],["Tài nguyên vượt ngưỡng","resource"]])
                   button(box,label,()=>{modal.close();$("filters").reset();$("country").value="";query="";$("host").value=node;$("kind").value=kind;navigate("log");});
               });

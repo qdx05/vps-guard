@@ -1,9 +1,65 @@
-"""Opt-in, no Docker API or additional host mounts."""
+"""Local resource checks with optional read-only cgroup monitoring."""
 import os
 import re
 import time
 
 import common
+
+
+# Docker cgroup v2 monitoring is enabled only with an explicit read-only mount.
+from collections import OrderedDict, deque
+from pathlib import Path
+
+names = OrderedDict()
+
+
+def remember(ident, name):
+    with common.lock:
+        names[ident] = name
+        names.move_to_end(ident)
+        if len(names) > 1024:
+            names.popitem(last=False)
+
+
+def containers(root, total):
+    values = {}
+    for entry in os.scandir(root):
+        m = re.fullmatch(r"docker-([a-f0-9]{64})\.scope", entry.name)
+        if not m or not entry.is_dir(follow_symlinks=False):
+            continue
+        p = Path(entry.path)
+        try:
+            ceiling = (p / "memory.max").read_text().strip()
+            limit = total if ceiling == "max" else min(total, int(ceiling))
+            used = int((p / "memory.current").read_text())
+            with (p / "memory.stat").open() as f:
+                cache = next((int(line.split()[1]) for line in f if line.startswith("inactive_file ")), 0)
+        except FileNotFoundError:
+            continue  # container stopped
+        if limit > 0:
+            values["App "+m[1]] = 100 * max(0, used-cache) / limit
+    return values
+
+
+def growth(history, now, values, record):
+    for key, value in values.items():
+        if not key.startswith("Disk "):
+            continue
+        past = history.setdefault(key, deque(maxlen=12))
+        while past and now-past[0][0] > 610:
+            past.popleft()
+        if past:
+            delta = value-min(v for _,v in past)
+            if delta >= 5:
+                with common.lock, common.db:
+                    tag = "growth:" + key
+                    db = common.db
+                    t = int(time.time())
+                    if not db.execute("select 1 from cooldown where k=? and t>?",(tag,t-3600)).fetchone():
+                        db.execute("insert or replace into cooldown values(?,?)",(tag,t))
+                        record("resource", info=key+f" tăng {delta:.1f} điểm % trong 10 phút")
+                past.clear()
+        past.append((now,value))
 
 
 def cpu():
@@ -16,6 +72,8 @@ def resources(prev, cur):
     with open("/proc/meminfo") as f:
         mem = {line.split(":")[0]: int(line.split()[1]) for line in f}
     values = {"RAM": 100 * (1 - mem["MemAvailable"] / mem["MemTotal"])}
+    if mem.get("SwapTotal"):
+        values["Swap"] = 100 * (1 - mem["SwapFree"] / mem["SwapTotal"])
     if cur[0] > prev[0]:
         values["CPU"] = 100 * (1 - (cur[1]-prev[1]) / (cur[0]-prev[0]))
     devices = set()
@@ -24,6 +82,8 @@ def resources(prev, cur):
         if dev not in devices:
             devices.add(dev)
             fs = os.statvfs(path)
+            if fs.f_files:
+                values["Inode " + path] = 100 * (1 - fs.f_favail / fs.f_files)
             if fs.f_blocks:
                 values["Disk " + path] = 100 * (1 - fs.f_bavail / fs.f_blocks)
     return values
@@ -31,19 +91,31 @@ def resources(prev, cur):
 
 def sample(values, limits, streak, record):
     with common.lock, common.db:
+        previous = {k for k, in common.db.execute("select k from kv where k glob 'high:*' and v='1'")}
+        if any(metric.startswith("App ") for metric in values):
+            common.db.executemany("delete from kv where k=?", ((k,) for k in previous
+                                  if k.startswith("high:App ") and k[5:] not in values))
+        for key in list(streak):
+            if key[5:] not in values:
+                streak.pop(key)
         for metric, value in values.items():
             key = "high:" + metric
-            high = common.get(key) == "1"
-            limit = limits[metric.split()[0]]
+            high = key in previous
+            kind = metric.split()[0]
+            limit = limits[{"App":"RAM", "Swap":"RAM", "Inode":"Disk"}.get(kind,kind)]
             change = value <= limit-5 if high else value >= limit
             streak[key] = streak.get(key, 0)+1 if change else 0
             if streak[key] >= 2:
-                record("normal" if high else "resource", info=f"{metric} {value:.1f}% · ngưỡng {limit}%")
+                label = metric
+                if kind == "App":
+                    ident = metric.split()[1]
+                    label = "RAM container " + names.get(ident,ident[:12])
+                record("normal" if high else "resource", info=f"{label} {value:.1f}% · ngưỡng {limit}%")
                 common.put(key, "0" if high else "1")
                 streak[key] = 0
 
 
-def monitor(config, record):
+def monitor(config, record, active=None):
     try:
         limits = dict(zip(("CPU", "RAM", "Disk"), map(int, config.split(",")), strict=True))
         if not all(10 <= n <= 100 for n in limits.values()):
@@ -56,6 +128,11 @@ def monitor(config, record):
         return
     streak = {}
     previous = None
+    history = {}
+    if active is None:
+        active = set()
+    root = "/host-cgroups"
+    per_app = os.path.isdir(root)
     while True:
         try:
             current = cpu()
@@ -63,10 +140,29 @@ def monitor(config, record):
         except (OSError, KeyError, ValueError, IndexError, ZeroDivisionError):
             previous = None
             streak.clear()
+            with common.lock:
+                active.difference_update({"limits", "apps"})
             with common.lock, common.db:
                 record("health", info="Không đọc được tài nguyên. Kiểm tra /proc, /logs và /state.")
         else:
             if values:
+                growth(history, time.monotonic(), values, record)
+                with common.lock:
+                    active.add("limits")
+                if per_app:
+                    try:
+                        total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+                        apps = containers(root, total)
+                        values.update(apps)
+                        with common.lock:
+                            if apps:
+                                active.add("apps")
+                            else:
+                                active.discard("apps")
+                    except (OSError, ValueError, IndexError):
+                        with common.lock, common.db:
+                            active.discard("apps")
+                            record("health", info="Không đọc được RAM cgroup Docker")
                 sample(values, limits, streak, record)
             previous = current
         time.sleep(60)

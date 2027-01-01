@@ -173,6 +173,11 @@ def remember_version(node, headers):
     match = re.match(r"VPS-Guard-Agent/(\d{1,3}\.\d{1,3}(?:\.\d{1,3})?)(?: |$)",
                      headers.get("User-Agent", ""))
     if match:
+        raw = headers.get("X-VG-Features","")
+        if len(raw) <= 120 and re.fullmatch("[a-z,]*",raw):
+            key = "watch:" + node
+            if get(key) != raw:
+                put(key,raw)
         common.db.execute("insert into versions values(?,?) on conflict(n) do update "
                           "set v=excluded.v where v<>excluded.v", (node, match[1]))
 
@@ -194,12 +199,20 @@ def save(e):
     if r.rowcount:
         muted = e["n"] + ":" + kind in json.loads(get("muted", "[]"))
         if kind == "container":
-            found = re.fullmatch(r"([a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}) · (oom|unhealthy|healthy|restart|exit-\d{1,3})", e["info"])
+            found = re.fullmatch(r"([a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}) · (oom|unhealthy|healthy|restart|restart-loop|exit-loop|exit-\d{1,3})", e["info"])
             if found:
                 name, reason = found.groups()
                 state = {"healthy":"good", "restart":"notice"}.get(reason, "bad")
                 ref = "docker:" + e["n"] + ":" + name
-                fleet.signal(ref, e["n"]+" · "+name, reason, state, lambda msg: None if muted else note(msg, urgent=True))
+                looping = reason.endswith("-loop")
+                reason = {"exit-loop":"Thoát lỗi ≥3 lần trong 5 phút", "restart-loop":"Khởi động lại ≥3 lần trong 5 phút"}.get(reason,reason)
+                sent = []
+                fleet.signal(ref, e["n"]+" · "+name, reason, state, sent.append)
+                if not muted:
+                    if looping and not sent:
+                        sent.append("🔴 "+e["n"]+" · "+name+" · "+reason)
+                    for msg in sent:
+                        note(msg, urgent=True)
                 return 200
         if not get("chat") or kind == "trusted" or muted:
             return 200
@@ -687,6 +700,7 @@ class Web(http.server.BaseHTTPRequestHandler):
                         raise PermissionError()
                     if data["action"] == "fleet":
                         result = fleet.summary(last_seen(), data.get("apps", True))
+                        result["watch"] = {k[6:]:v.split(",") for k,v in common.db.execute("select k,v from kv where k glob 'watch:*'")}
                         result["versions"] = dict(common.db.execute("select n,v from versions"))
                         result["hubVersion"] = common.VERSION
                         result["geoVersion"] = location.signature()

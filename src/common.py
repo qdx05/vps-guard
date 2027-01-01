@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 import urllib.request as req
 from datetime import datetime, timedelta, timezone
 
-VERSION = "3.3.0"
+VERSION = "3.4.0"
 BATCH_LIMIT = 32
 MAX_BODY = 32768
 env = os.environ
@@ -80,6 +80,8 @@ def init():
     CREATE TABLE IF NOT EXISTS fail(ip TEXT,t INTEGER);
     CREATE INDEX IF NOT EXISTS failed ON fail(ip,t);
     CREATE INDEX IF NOT EXISTS fail_time ON fail(t);
+    CREATE TABLE IF NOT EXISTS burst(name TEXT,kind TEXT,t INTEGER);
+    CREATE INDEX IF NOT EXISTS burst_window ON burst(name,kind,t);
     CREATE TABLE IF NOT EXISTS cooldown(k TEXT PRIMARY KEY,t INTEGER);
     """)
 
@@ -221,8 +223,8 @@ def pending_batch(first):
     size = 128 + len(json.dumps(first[1], separators=(",", ":")))
     with lock:
         rows = db.execute(
-            "select id,body from queue where id>? order by id limit ?",
-            (first[0], BATCH_LIMIT - 1),
+            "select id,body from queue where priority=? and id>? order by id limit ?",
+            (priority(first[1]), first[0], BATCH_LIMIT - 1),
         ).fetchall()
     for ident, body in rows:
         try:
@@ -246,7 +248,7 @@ def grouped_messages(item):
         return items
     length = len(first["text"])
     with lock:
-        rows = db.execute("select id,body from queue where id>? order by id limit 9",
+        rows = db.execute("select id,body from queue where priority=0 and id>? order by id limit 9",
                           (item[0],)).fetchall()
     for ident, body in rows:
         try:
@@ -359,6 +361,8 @@ def clean():
         if db.execute("select 1 from geo_cache limit 1").fetchone():
             db.execute("delete from geo_cache where ip not in (select ip from alerts)")
         db.execute("delete from fail where t<?", (now - 21600,))
+        db.execute("delete from kv where k glob 'high:App *' and v='0'")
+        db.execute("delete from burst where t<?",(now-300,))
         db.execute("delete from cooldown where t<? and (k not like 'container:%' or t<?)",
                    (now - 86400,now - 2592000))
         db.execute("delete from reviewed where id not in (select id from alerts)")

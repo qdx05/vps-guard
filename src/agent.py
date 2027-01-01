@@ -34,10 +34,19 @@ if (
 USER_AGENT = f"VPS-Guard-Agent/{common.VERSION} (+https://github.com/qdx05/vps-guard)"
 
 
+def features():
+    # Only advertise active watchers alongside an existing request.
+    with lock:
+        return ",".join(sorted(active))
+
+
+active = set()
+
+
 def ingest(payload):
     return post(
         URL + "/ingest", payload,
-        {"Authorization": "Bearer " + KEY, "User-Agent": USER_AGENT},
+        {"Authorization": "Bearer " + KEY, "User-Agent": USER_AGENT, "X-VG-Features": features()},
     )
 
 
@@ -156,6 +165,21 @@ def system_message(message):
         return "Dịch vụ gặp lỗi · " + m[1]
 
 
+def loop_event(name, action, timestamp):
+    db = common.db
+    label = "loop:" + name
+    if db.execute("select 1 from cooldown where k=? and t>?", (label,timestamp-300)).fetchone():
+        return True
+    db.execute("delete from burst where name=? and kind=? and t<?", (name,action,timestamp-300))
+    db.execute("insert into burst values(?,?,?)",(name,action,timestamp))
+    if db.execute("select count(*) from burst where name=? and kind=?",(name,action)).fetchone()[0] >= 3:
+        db.execute("delete from burst where name=?", (name,))
+        db.execute("insert or replace into cooldown values(?,?)", (label,timestamp))
+        record("container", info=name+" · "+("exit-loop" if action=="die" else "restart-loop"), t=timestamp)
+        return True
+    return False
+
+
 def container_event(message, timestamp):
     parts = message.split("|")
     if len(parts) != 5 or parts[0] != "VGDOCKER":
@@ -163,17 +187,30 @@ def container_event(message, timestamp):
     _, action, name, ident, code = parts
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}", name) or not re.fullmatch("[a-f0-9]{64}", ident):
         return
+    active.add("docker")
+    if action in ("start", "snapshot"):
+        if path.isdir("/host-cgroups"):
+            import checks
+            checks.remember(ident, name)
+        return
     key = "container:" + name
+    failed = action == "die" and re.fullmatch("[1-9][0-9]{0,2}", code) and int(code) < 256
+    if action == "restart" or failed:
+        if loop_event(name,action,timestamp):
+            return
     old = common.db.execute("select t from cooldown where k=?", (key,)).fetchone()
     if action == "health_status: healthy":
-        if not old:
+        loop = common.db.execute("delete from cooldown where k=?", ("loop:"+name,)).rowcount
+        if not old and not loop:
             return
         common.db.execute("delete from cooldown where k=?", (key,))
         reason = "healthy"
     elif action == "restart":
+        if common.db.execute("select 1 from cooldown where k=? and t>?", ("restart:"+name,timestamp-300)).fetchone():
+            return
+        common.db.execute("insert or replace into cooldown values(?,?)", ("restart:"+name,timestamp))
         reason = "restart"
-    elif action in ("health_status: unhealthy", "oom") or (
-            action == "die" and code.isdigit() and 0 < int(code) < 256):
+    elif action in ("health_status: unhealthy", "oom") or failed:
         if old and old[0] >= timestamp - 60:
             return
         common.db.execute("insert or replace into cooldown values(?,?)", (key,timestamp))
@@ -230,6 +267,8 @@ def journal(folder, system=False):
                         if detail:
                             record("system", info=detail, t=timestamp)
                     put("system_cur", rows[-1][2])
+        with lock:
+            active.add("system" if system else "ssh")
         print("System journal OK" if system else "SSH journal OK", NODE, flush=True)
         while True:
             rows = []
@@ -270,6 +309,9 @@ def watch(folder, fn, only=""):
         event("health", info="Không theo dõi được " + folder)
         return
     fn()
+    flag = "ban" if only else "units" if folder == "/units" else "keys" if folder.startswith("/keys/") else "passwd"
+    with lock:
+        active.add(flag)
     while True:
         data = os.read(fd, 65536)
         pos = 0
@@ -281,6 +323,8 @@ def watch(folder, fn, only=""):
             pos += length
             if mask & 0x8000:
                 os.close(fd)
+                with lock:
+                    active.discard(flag)
                 event("health", info="Mất theo dõi " + folder)
                 return
             if mask & 0x4000:
@@ -379,12 +423,31 @@ def filewatch(p):
     watch(p, check)
 
 
+def units(folder="/units"):
+    def check():
+        try:
+            names = sorted(n for n in os.listdir(folder) if re.fullmatch(r"[a-zA-Z0-9_.@-]{1,128}\.service", n))
+        except OSError:
+            event("health", info="Không đọc được thư mục systemd")
+            return
+        with lock, common.db:
+            previous = get("unit_names", None)
+            if previous is not None:
+                new = sorted(set(names) - set(previous.splitlines()))
+                if new:
+                    record("file", info=f"{len(new)} unit systemd mới · " + ", ".join(new[:5]))
+            put("unit_names", "\n".join(names))
+    watch(folder, check)
+
+
 def run():
     start(lambda: sendloop(deliver, deliver_batch))
     start(bans)
+    if path.isdir("/units"):
+        start(units)
     if env.get("VG_LIMITS"):
         import checks
-        start(lambda: checks.monitor(env["VG_LIMITS"], record))
+        start(lambda: checks.monitor(env["VG_LIMITS"], record, active))
     for p in ["/host-passwd"] + glob.glob("/keys/*"):
         if path.isfile(p):
             start(lambda p=p: filewatch(p))

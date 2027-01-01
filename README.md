@@ -1,8 +1,27 @@
-# VPS Guard 3.3.0
+# VPS Guard 3.4.0
 
 Hub dùng image đầy đủ, Agent có image gọn riêng. Mặc định chỉ gửi sự kiện, không có heartbeat, không truy vấn Coolify định kỳ và không gắn Docker socket. Dashboard chỉ cập nhật khi mở hoặc thao tác. Có giao diện sáng và tối. Trên iPhone dùng Safari → Chia sẻ → Thêm vào Màn hình chính. Trang cần có mạng, không lưu bản sao ngoại tuyến của dữ liệu quản trị.
 
-## Nâng lên 3.3
+## Thiết lập 3.4 trên Coolify
+
+Oracle giữ **một Compose** gồm hai service Hub và Agent. Mỗi máy phụ chỉ cần một Agent. Cập nhật Oracle trước hai máy phụ. Khi muốn nâng từng bước, đổi riêng image Hub trước, triển khai, rồi đổi Agent. Hai vai trò cần thư mục /state riêng. Giữ nguyên cấu hình cũ nếu chỉ dùng SSH, Fail2ban và journal.
+
+Vào **VPS → Cấu hình giám sát** trên dashboard để sao chép lệnh cài, volume tùy chọn và lệnh đo. Chạy lệnh trên host Ubuntu qua SSH. Không cần tải mã nguồn. Trạng thái trong Chi tiết là các bộ theo dõi Agent ghi nhận khi gửi sự kiện gần nhất, có thể chưa đủ khi vừa khởi động. Không có heartbeat hay yêu cầu riêng để làm mới trạng thái. Docker hiển thị sau khi nhận một bản ghi từ dịch vụ đọc Docker.
+
+- Dịch vụ Docker Events trên host chạy bằng root và dùng Docker CLI. Xem trước lệnh trong dashboard. Khi thay unit khác nội dung, lệnh giữ bản cũ cùng đuôi .bak-thời-gian. Cài sau khi Agent đã đọc journal. Dịch vụ đọc danh sách container một lần khi khởi động, sau đó chờ sự kiện. Agent báo khi cùng tên container có 3 sự kiện restart hoặc 3 lần thoát lỗi trong 5 phút, hạn chế lặp trong 5 phút. Deploy cũng có thể tạo cảnh báo. Container không có HEALTHCHECK cần đóng sự cố thủ công nếu không có tín hiệu phục hồi.
+- Trên Agent, VG_LIMITS=90,90,85 bật lấy mẫu cục bộ mỗi phút. Swap và RAM container dùng ngưỡng RAM, inode dùng ngưỡng đĩa. Báo tăng đột biến nếu dung lượng đã dùng tăng ít nhất 5 điểm phần trăm trong tối đa 10 phút, tối đa một lần mỗi giờ mỗi ổ. Mức sử dụng swap cao có thể tồn tại sau khi RAM đã trống.
+- Chỉ thêm các mount dưới đây vào volumes của Agent nếu cần và chấp nhận cho Agent đọc metadata tương ứng. Kiểm tra đường dẫn tồn tại trên host trước khi thêm. Không gắn Docker socket.
+
+```yaml
+      - /sys/fs/cgroup/system.slice:/host-cgroups:ro
+      - /etc/systemd/system:/units:ro
+```
+
+Dòng đầu cần VG_LIMITS và Docker dùng cgroup v2 với systemd, dạng docker-<id>.scope. Dùng memory.current trừ inactive_file, chia cho giới hạn memory.max hoặc RAM host nếu không có giới hạn thấp hơn. Đây là ước tính. Nếu chưa biết tên ứng dụng, cảnh báo dùng 12 ký tự đầu của ID. Dòng sau so sánh danh sách tệp .service ở cấp đầu của /etc/systemd/system với mốc trước. Lần đầu chỉ tạo mốc. Không theo dõi toàn bộ tiến trình, nội dung unit hay thư mục con.
+
+Các tin đang chờ được gom theo mức ưu tiên và giữ thứ tự trong từng mức, tối đa 32 sự kiện mỗi lần gửi tới Hub. Không chờ gom khi chỉ có một tin. Lệnh đo trong dashboard dùng docker stats --no-stream và du khi người quản trị yêu cầu. Bộ đếm mạng là tổng theo container, có thể gồm mạng nội bộ.
+
+## Nâng lên 3.4
 
 1. Giữ nguyên /state, tên máy, khóa và tên miền. Cập nhật dịch vụ hub trên Oracle với `ghcr.io/qdx05/vps-guard:main`. Kiểm tra `python3 /opt/guard/run.py doctor` trong Terminal của Hub.
 2. Trong từng dịch vụ agent trên Oracle, quynhdx và dev-vm, thay riêng dòng image bằng `image: ghcr.io/qdx05/vps-guard:agent`. Không đổi VG_NODE hoặc VG_KEY. Pull và triển khai. Agent cũ vẫn dùng được. Với bản ghim, dùng tag `sha-<commit>` cho Hub và `agent-sha-<commit>` cho Agent.
@@ -29,7 +48,8 @@ Từ thư mục mã nguồn trên máy chủ, kiểm tra nội dung extras/vps-g
 ```bash
 sudo install -m 0644 extras/vps-guard-events.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now vps-guard-events.service
+sudo systemctl enable vps-guard-events.service
+sudo systemctl restart vps-guard-events.service
 sudo systemctl status vps-guard-events.service --no-pager
 sudo journalctl -u vps-guard-events.service -n 10 --no-pager
 ```
@@ -117,7 +137,7 @@ Nâng Hub Oracle trước, sau đó kéo cùng phiên bản cho các Agent. Gi�
 - GET hoặc HEAD /health trả HTTP 200 khi Hub phản hồi. GET hoặc HEAD /ready kiểm tra thêm khả năng đọc bảng queue và alerts của SQLite. HTTP 503 khi không đọc được hoặc không lấy được khóa trong 250 ms. Hai đường dẫn chỉ trả trạng thái chung. Không xác nhận trạng thái từng Agent, khả năng ghi đĩa hoặc kết nối Telegram.
 - Trong Terminal container chạy `python3 /opt/guard/run.py queue` để xem số bản ghi đang chờ, cách ly và đã loại khi đầy. Không gửi yêu cầu mạng.
 - Chạy `python3 /opt/guard/run.py doctor` để xem các số liệu trên và kiểm tra thêm. Trên Hub, lệnh gọi /ready qua localhost. Trên Agent, lệnh kiểm tra quyền đọc file journal và Fail2ban, rồi gửi một yêu cầu xác thực tới POST /ingest. Hub 2.1 kiểm tra khóa, tên máy và SQLite, không ghi sự kiện hoặc gửi Telegram. Hub 2.0 chưa hỗ trợ yêu cầu thử này. Mã thoát 0 khi đạt và 1 khi có lỗi. Kiểm tra thành công không xóa bản ghi bị cách ly.
-- Agent khai báo User-Agent VPS-Guard-Agent/3.3.0 kèm URL dự án. Với HTTP 403, Hub:auth nghĩa là Hub không nhận được khóa hợp lệ, Hub:node nghĩa là tên máy không khớp khóa. Với source unconfirmed, đối chiếu CF-Ray trong Cloudflare Security Events nếu có. Có Ray ID chưa khẳng định Cloudflare chặn. User-Agent chỉ để định danh ứng dụng, không dùng làm bằng chứng xác thực.
+- Agent khai báo User-Agent VPS-Guard-Agent/3.4.0 kèm URL dự án. Với HTTP 403, Hub:auth nghĩa là Hub không nhận được khóa hợp lệ, Hub:node nghĩa là tên máy không khớp khóa. Với source unconfirmed, đối chiếu CF-Ray trong Cloudflare Security Events nếu có. Có Ray ID chưa khẳng định Cloudflare chặn. User-Agent chỉ để định danh ứng dụng, không dùng làm bằng chứng xác thực.
 - Agent chuyển bản ghi sai tên máy, sai định dạng sự kiện hoặc JSON hỏng sang bảng quarantine trong cùng giao dịch SQLite trước khi gửi bản ghi kế tiếp. Không tự sửa nguồn gốc, không gửi lại hay tự xóa các bản ghi này. Giữ thư mục dữ liệu riêng cho từng máy. Khi có bản ghi bị cách ly, đối chiếu cấu hình và lịch sử triển khai. Các lỗi HTTP vẫn giữ nguyên bản ghi để thử lại. Khi hàng chờ vượt 5.000 mục, giới hạn cũ vẫn áp dụng.
 
 ## Nâng cấp từ bản đang chạy

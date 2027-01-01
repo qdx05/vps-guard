@@ -6,7 +6,8 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/docker events --filter type=container --filter event=die --filter event=oom --filter event=health_status --filter event=restart --format "VGDOCKER|{{.Action}}|{{.Actor.Attributes.name}}|{{.Actor.ID}}|{{index .Actor.Attributes \"exitCode\"}}"
+ExecStartPre=-/usr/bin/docker ps --no-trunc --format "VGDOCKER|snapshot|{{.Names}}|{{.ID}}|"
+ExecStart=/usr/bin/docker events --filter event=start --filter type=container --filter event=die --filter event=oom --filter event=health_status --filter "event=health_status: healthy" --filter "event=health_status: unhealthy" --filter event=restart --format "VGDOCKER|{{.Action}}|{{.Actor.Attributes.name}}|{{.Actor.ID}}|{{index .Actor.Attributes \"exitCode\"}}"
 Restart=always
 RestartSec=15
 StandardOutput=journal
