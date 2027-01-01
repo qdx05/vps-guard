@@ -2,6 +2,7 @@ import location
 import fleet
 import sites
 import logbook
+import app_logs
 import admin
 import passkeys
 import sqlite3
@@ -75,6 +76,7 @@ LABEL = {
     "health": "Lỗi giám sát",
     "system": "Sự cố hệ thống",
     "container": "Sự kiện Docker",
+    "app_log": "Lỗi ứng dụng",
     "docker": "Container mới",
     "resource": "Tài nguyên vượt ngưỡng",
     "normal": "Tài nguyên phục hồi",
@@ -138,7 +140,7 @@ def new_country(node, ip, timestamp):
     return bool(known) and cc not in known
 
 
-LEVELS = {"critical": ("login", "system"), "high": ("container", "health", "file", "resource"),
+LEVELS = {"critical": ("login", "system"), "high": ("app_log", "container", "health", "file", "resource"),
           "medium": ("scan", "ban"), "low": ("trusted", "normal", "docker")}
 LEVEL = {k: name for name, keys in LEVELS.items() for k in keys}
 
@@ -195,6 +197,15 @@ def save(e):
         print("Ignored alert outside time window", e["n"], flush=True)
         return 200
     clean()
+    repeats = 0
+    if kind == "app_log":
+        try:
+            name,category,repeats = app_logs.decode(e["info"])
+        except ValueError:
+            return 400
+        # Persist only fixed, local labels and Docker metadata, even for CSV.
+        e = dict(e,ip="",info=f"{name} · {repeats or 1} dòng · {app_logs.LABELS[category]}"+
+                 (" · lặp lại" if repeats else ""))
     r = common.db.execute(
         "insert or ignore into alerts values(?,?,?,?,?,?)",
         (e["n"] + e["id"], e["t"], e["n"], kind, e["ip"], e["info"]),
@@ -217,7 +228,7 @@ def save(e):
                     for msg in sent:
                         note(msg, urgent=True)
                 return 200
-        if not get("chat") or kind == "trusted" or muted:
+        if repeats or not get("chat") or kind == "trusted" or muted:
             return 200
         signals = login_signals(e) if kind == "login" else []
         if signals:
@@ -267,7 +278,10 @@ def filters(sql, params, kind, search, status, level=""):
     if kind:
         sql += " and k=?"
         args.append(kind)
-    if search:
+    if kind=="app_log" and search.startswith("app:"):
+        sql += " and substr(info,1,instr(info,' · ')-1)=?"
+        args.append(search[4:])
+    elif search:
         sql += " and (instr(ip,?) or instr(lower(info),lower(?)) or instr(n,lower(?)))"
         args.extend([search] * 3)
     if status in ("open", "done"):
@@ -714,6 +728,7 @@ class Web(http.server.BaseHTTPRequestHandler):
                         result["lost"] = int(get("dropped","0"))
                         if data.get("apps",True):
                             result["sites"] = sites.summary()
+                            result["logApps"] = app_logs.summary()
                     elif data["action"] in logbook.ACTIONS:
                         result = logbook.change(data,sid,PASSWORD,filters)
                     elif data["action"] in sites.ACTIONS:
@@ -740,7 +755,7 @@ class Web(http.server.BaseHTTPRequestHandler):
                 n = q.get("node", [""])[0]
                 h = int(q.get("h", ["24"])[0])
                 kind = q.get("kind", [""])[0]
-                search = q.get("q", [""])[0].strip()[:100]
+                search = q.get("q", [""])[0].strip()[:128]
                 page = max(0, min(100000, int(q.get("page", ["0"])[0])))
                 until = int(q.get("until", ["0"])[0])
                 level = q.get("level", [""])[0]

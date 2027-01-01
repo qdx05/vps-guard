@@ -20,7 +20,7 @@ LABEL org.opencontainers.image.title="VPS Guard" \
 ENTRYPOINT ["python3","-B","-u","/opt/guard/run.py"]
 
 FROM base AS agent
-COPY src/run.py src/common.py src/diagnostics.py src/agent.py src/checks.py /opt/guard/
+COPY src/run.py src/common.py src/diagnostics.py src/agent.py src/checks.py src/app_logs.py /opt/guard/
 
 FROM base AS hub
 COPY --from=deps /deps/ /usr/local/lib/python3.13/site-packages/

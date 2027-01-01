@@ -1,6 +1,27 @@
-# VPS Guard 3.6.0
+# VPS Guard 3.7.0
 
 Hub dùng image đầy đủ, Agent có image gọn riêng. Mặc định chỉ gửi sự kiện, không có heartbeat, không truy vấn Coolify định kỳ và không gắn Docker socket. Dashboard chỉ cập nhật khi mở hoặc thao tác. Có giao diện sáng và tối. Trên iPhone dùng Safari → Chia sẻ → Thêm vào Màn hình chính. Trang cần có mạng, không lưu bản sao ngoại tuyến của dữ liệu quản trị.
+
+## Lỗi bên trong từng ứng dụng Docker · 3.7
+
+1. Pull và triển khai lại Hub trước, sau đó cập nhật Agent trên máy chạy ứng dụng. Oracle vẫn dùng chung Compose. Giữ /state và các biến hiện tại. Không cần Coolify API, Docker socket hoặc dịch vụ vps-guard-events cho tính năng này.
+2. Trong Compose **của ứng dụng cần theo dõi**, đặt khối sau cùng cấp với image trong từng service đã chọn. Nếu đã có logging, kiểm tra ảnh hưởng trước khi đổi driver, không khai báo hai lần. Triển khai lại để Docker tạo lại container. Nên thử trên một dịch vụ trước.
+
+```yaml
+    logging:
+      driver: journald
+      options:
+        tag: "vps-guard-app"
+```
+
+3. Xem **Ứng dụng → Lỗi ứng dụng → Xem lỗi** và bộ lọc Nhật ký. Tắt hoặc bật Telegram theo VPS tại phần thông báo. Để ngừng theo dõi, khôi phục cấu hình logging trước đó và tạo lại container.
+
+Agent đọc sự kiện mới từ journal có tag trên. Bản Compose chuẩn gắn /var/log chỉ đọc và cần journal bền vững trên Ubuntu. Xem log gốc bằng `docker logs --tail 50 TEN_CONTAINER` tại VPS. [Docker journald](https://docs.docker.com/engine/logging/drivers/journald/) lưu cả đầu ra gốc trên máy theo chính sách dung lượng và thời hạn của systemd. Theo dõi dung lượng bằng `journalctl --disk-usage`. Khác với thời hạn lưu cảnh báo trên Hub thuộc nhóm Ứng dụng và Docker.
+
+- Xét tối đa 4 KiB đầu mỗi bản ghi stdout/stderr. Nhận diện theo mẫu mức lỗi, JSON, ngoại lệ, lỗi kết nối, cơ sở dữ liệu, quá thời gian, bộ nhớ, dung lượng và HTTP 5xx. Có thể bỏ sót hoặc nhận nhầm. Không đọc tệp riêng trong container hay suy ra trạng thái phục hồi. Tên container Docker tối đa 120 ký tự. Container đổi tên sau triển khai được tính riêng.
+- Cảnh báo đầu tiên của từng nhóm lỗi trên mỗi container gửi ngay. Sau 5 phút chỉ gửi số dòng lặp nếu có, không gửi thêm Telegram cho bản tổng hợp. Không chuyển nội dung dòng log qua mạng hoặc lưu trong SQLite. Tên container xuất hiện trong cảnh báo nên tránh đặt bí mật trong tên.
+- Thống kê 24 giờ gần nhất tính số dòng khớp, không phải số sự cố. Bộ đếm lặp trong RAM có thể sai lệch khi khởi động lại, journal xoay vòng hoặc giới hạn tốc độ. Giới hạn 512 nhóm đồng thời trên một Agent và báo lỗi giám sát khi quá tải. Lần đầu khởi chạy chỉ đọc từ cuối journal. Không có dữ liệu không có nghĩa là ứng dụng khỏe.
+
 
 ## Nhật ký trên Hub 3.6
 
@@ -187,7 +208,7 @@ Nâng Hub Oracle trước, sau đó kéo cùng phiên bản cho các Agent. Gi�
 - GET hoặc HEAD /health trả HTTP 200 khi Hub phản hồi. GET hoặc HEAD /ready kiểm tra thêm khả năng đọc bảng queue và alerts của SQLite. HTTP 503 khi không đọc được hoặc không lấy được khóa trong 250 ms. Hai đường dẫn chỉ trả trạng thái chung. Không xác nhận trạng thái từng Agent, khả năng ghi đĩa hoặc kết nối Telegram.
 - Trong Terminal container chạy `python3 /opt/guard/run.py queue` để xem số bản ghi đang chờ, cách ly và đã loại khi đầy. Không gửi yêu cầu mạng.
 - Chạy `python3 /opt/guard/run.py doctor` để xem các số liệu trên và kiểm tra thêm. Trên Hub, lệnh gọi /ready qua localhost. Trên Agent, lệnh kiểm tra quyền đọc file journal và Fail2ban, rồi gửi một yêu cầu xác thực tới POST /ingest. Hub 2.1 kiểm tra khóa, tên máy và SQLite, không ghi sự kiện hoặc gửi Telegram. Hub 2.0 chưa hỗ trợ yêu cầu thử này. Mã thoát 0 khi đạt và 1 khi có lỗi. Kiểm tra thành công không xóa bản ghi bị cách ly.
-- Agent khai báo User-Agent VPS-Guard-Agent/3.6.0 kèm URL dự án. Với HTTP 403, Hub:auth nghĩa là Hub không nhận được khóa hợp lệ, Hub:node nghĩa là tên máy không khớp khóa. Với source unconfirmed, đối chiếu CF-Ray trong Cloudflare Security Events nếu có. Có Ray ID chưa khẳng định Cloudflare chặn. User-Agent chỉ để định danh ứng dụng, không dùng làm bằng chứng xác thực.
+- Agent khai báo User-Agent VPS-Guard-Agent/3.7.0 kèm URL dự án. Với HTTP 403, Hub:auth nghĩa là Hub không nhận được khóa hợp lệ, Hub:node nghĩa là tên máy không khớp khóa. Với source unconfirmed, đối chiếu CF-Ray trong Cloudflare Security Events nếu có. Có Ray ID chưa khẳng định Cloudflare chặn. User-Agent chỉ để định danh ứng dụng, không dùng làm bằng chứng xác thực.
 - Agent chuyển bản ghi sai tên máy, sai định dạng sự kiện hoặc JSON hỏng sang bảng quarantine trong cùng giao dịch SQLite trước khi gửi bản ghi kế tiếp. Không tự sửa nguồn gốc, không gửi lại hay tự xóa các bản ghi này. Giữ thư mục dữ liệu riêng cho từng máy. Khi có bản ghi bị cách ly, đối chiếu cấu hình và lịch sử triển khai. Các lỗi HTTP vẫn giữ nguyên bản ghi để thử lại. Khi hàng chờ vượt 5.000 mục, giới hạn cũ vẫn áp dụng.
 
 ## Nâng cấp từ bản đang chạy

@@ -268,7 +268,7 @@ def change(data, sid, password, nodes):
     elif action == "mute":
         opts = data["muted"]
         if not isinstance(opts, list) or not set(opts) <= {
-            n + ":" + k for n in nodes for k in ("scan", "ban")
+            n + ":" + k for n in nodes for k in ("scan", "ban", "app_log")
         }:
             raise ValueError()
         put("muted", json.dumps(sorted(set(opts))))

@@ -220,7 +220,55 @@ def container_event(message, timestamp):
     record("container", info=name + " · " + reason, t=timestamp)
 
 
-def journal(folder, system=False):
+def consume_app_logs(lib,j,libc,ck,ready=None):
+    import app_logs
+    batches = app_logs.Batches(record)
+    data, size, ts, cur = c.c_void_p(), c.c_size_t(), c.c_uint64(), c.c_void_p()
+
+    def field(k,limit):
+        if lib.sd_journal_get_data(j,k,c.byref(data),c.byref(size)) < 0:
+            return ""
+        offset = len(k)+1
+        return c.string_at(data.value+offset,min(limit,size.value-offset)).decode("utf8","replace")
+
+    print("Application journal ready · tag vps-guard-app",flush=True)
+    if ready:
+        ready()
+    while True:
+        while ck(lib.sd_journal_next(j)):
+            # Use Docker metadata for identity, never take it from a message.
+            code = app_logs.classify(field(b"MESSAGE",4096))
+            if not code:
+                continue
+            name = field(b"CONTAINER_NAME",121)
+            if not app_logs.NAME.fullmatch(name) or not re.fullmatch("[a-f0-9]{64}",field(b"CONTAINER_ID_FULL",65)):
+                continue
+            ck(lib.sd_journal_get_realtime_usec(j,c.byref(ts)))
+            ck(lib.sd_journal_get_cursor(j,c.byref(cur)))
+            try:
+                cursor = c.string_at(cur).decode()
+            finally:
+                libc.free(cur)
+            with lock:
+                active.add("applogs")
+            batches.add(name,code,ts.value//1000000,cursor)
+        batches.flush(int(time.time()))
+        timeout = 2**64-1 if batches.due is None else max(0,int((batches.due-time.time())*1000000))
+        ck(lib.sd_journal_wait(j,c.c_uint64(timeout)))
+
+
+def application_watcher(folder):
+    # A failure of the optional reader must not restart SSH monitoring.
+    try:
+        journal(folder,apps=True)
+    except (OSError,ValueError) as exc:
+        print("Application journal unavailable",type(exc).__name__,flush=True)
+        with lock:
+            active.discard("applogs")
+        event("health",info="Không đọc được journal ứng dụng. Kiểm tra quyền và khởi động lại Agent.")
+
+
+def journal(folder, system=False, apps=False, ready=None):
     lib = c.CDLL("libsystemd.so.0")
     libc = c.CDLL(None)
     libc.free.restype = None
@@ -233,7 +281,10 @@ def journal(folder, system=False):
 
     ck(lib.sd_journal_open_directory(c.byref(j), os.fsencode(folder), 0))
     try:
-        if system:
+        if apps:
+            import app_logs
+            ck(lib.sd_journal_add_match(j,app_logs.TAG,c.c_size_t(0)))
+        elif system:
             ck(lib.sd_journal_add_match(j, b"_TRANSPORT=kernel", c.c_size_t(0)))
             ck(lib.sd_journal_add_disjunction(j))
             ck(lib.sd_journal_add_match(j, b"_PID=1", c.c_size_t(0)))
@@ -243,7 +294,7 @@ def journal(folder, system=False):
             for name in (b"sshd", b"sshd-session", b"sshd-auth"):
                 ck(lib.sd_journal_add_match(j, b"_COMM=" + name, c.c_size_t(0)))
         with lock:
-            prev = get("system_cur" if system else "cur")
+            prev = get("app_cur" if apps else "system_cur" if system else "cur")
         if prev and lib.sd_journal_seek_cursor(j, prev.encode()) >= 0:
             if (
                 ck(lib.sd_journal_next(j))
@@ -253,6 +304,8 @@ def journal(folder, system=False):
         else:
             ck(lib.sd_journal_seek_tail(j))
             ck(lib.sd_journal_previous(j))
+        if apps:
+            return consume_app_logs(lib,j,libc,ck,ready)
         def commit(rows):
             if not system:
                 return process_batch(rows)
@@ -459,4 +512,5 @@ def run():
             "Journal missing or unreadable. Check /var/log/journal & journal group"
         )
     start(lambda: journal(folder, True))
+    start(lambda: application_watcher(folder))
     journal(folder)

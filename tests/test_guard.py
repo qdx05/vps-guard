@@ -577,7 +577,7 @@ class TestGuard(unittest.TestCase):
                 self.assertEqual(diagnostics.check("doctor"), 0)
             probe = {"n": agent.NODE, "probe": True}
             self.assertEqual(json.loads(agent.ingest(probe)), {"ready": True})
-            self.assertTrue(post.call_args.args[2]["User-Agent"].startswith("VPS-Guard-Agent/3.6.0"))
+            self.assertTrue(post.call_args.args[2]["User-Agent"].startswith("VPS-Guard-Agent/3.7.0"))
             for key, reason in [("other", "auth"), (hub.keys["quynhdx"], "node")]:
                 with patch.object(agent, "KEY", key):
                     with self.assertRaises(HTTPError) as error:

@@ -641,6 +641,8 @@
       .light [style*="--tone"] {--tone:#215180!important}
       aside {overflow:auto}
       #nodes {max-height:350px;overflow:auto}
+      #matrix .flex {flex-wrap:wrap}
+      #appLogs .line {overflow-wrap:anywhere}
       #nodes span,#matrix b {overflow-wrap:anywhere;min-width:0}
       #host {max-width:min(100%,220px)}
       .logDays {display:grid;grid-template-columns:1fr 1fr;gap:12px}
@@ -817,7 +819,7 @@
           <form id="filters" class="flex">
             <input
               type="search"
-              maxlength="100"
+              maxlength="128"
               id="q"
               aria-label="Từ khóa"
               placeholder="Tìm IP, tài khoản, fingerprint…"
@@ -847,7 +849,7 @@
                 <th>Thời gian · VN</th>
                 <th>Máy chủ</th>
                 <th>Sự kiện</th>
-                <th>IP · Khu vực ước tính</th>
+                <th>Ứng dụng hoặc IP · Khu vực ước tính</th>
                 <th>Xử lý</th>
               </tr>
             </thead>
@@ -994,6 +996,7 @@
         login: "#ffbc77",
         scan: "#5ae0be",
         ban: "#abafff",
+        app_log: "#ff8c99",
         health: "#ff8c99",
         file: "#eda9ee",
         docker: "#b5d6ff",
@@ -1475,6 +1478,37 @@
           }
         });
       }
+      function appLogs(root,rows) {
+        const [panel,tools]=block(root,"Lỗi ứng dụng · 24 giờ");
+        panel.id="appLogs";
+        button(tools,"Hướng dẫn bật",()=>{
+          show("Theo dõi log ứng dụng");
+          add(box,"p","Cập nhật Hub và Agent lên 3.7 trở lên. Trong Docker Compose của ứng dụng, đặt đoạn sau cùng cấp với image của dịch vụ cần theo dõi.");
+          copyField("cấu hình log",'    logging:\n      driver: journald\n      options:\n        tag: "vps-guard-app"',4);
+          add(box,"p","Nếu đã có logging, kiểm tra nơi lưu log trước khi thay thế. Triển khai lại ứng dụng để Docker tạo lại container. Log mới sẽ được lưu trong journal trên VPS.");
+          add(box,"small","Agent đọc tối đa 4 KiB đầu mỗi dòng stdout/stderr. Hub chỉ nhận tên VPS, container, nhóm lỗi, số dòng và thời gian. Xem nội dung gốc trên VPS.");
+        });
+        button(tools,"Làm mới",fleetView);
+        add(panel,"small","Đếm dòng khớp mẫu lỗi. Cùng container và nhóm lỗi chỉ báo Telegram một lần trong 5 phút. Số dòng lặp cập nhật cuối đợt.");
+        if(!rows.length) add(panel,"p","Chưa nhận dòng lỗi nào trong 24 giờ. Kiểm tra cấu hình log nếu bạn vừa bật giám sát.");
+        if(rows.length===100) add(panel,"small","Hiển thị tối đa 100 container gần nhất. Xem thêm trong Nhật ký.");
+        for(const [node,name,total,last] of rows){
+          const row=add(panel,"div","","line row");
+          const detail=add(row,"div");
+          detail.style.minWidth="0";
+          add(detail,"b",name);
+          add(detail,"small",node+" · "+total+" dòng · "+fmt(last,true));
+          button(row,"Xem lỗi",()=>{
+            $("filters").reset();
+            $("country").value="";
+            $("host").value=node;
+            $("kind").value="app_log";
+            $("period").value="24";
+            query=$("q").value="app:"+name;
+            navigate("log");
+          });
+        }
+      }
       function setupMonitoring() {
         show("Cấu hình giám sát");
         add(box,"p","Áp dụng trên từng VPS Ubuntu. Giữ chung Compose Hub và Agent trên Oracle.");
@@ -1633,7 +1667,7 @@
               add(info,"small",(desc?desc+" · ":"")+fmt(t));
               add(info,"small",d.versions?.[node]?"Agent "+d.versions[node]:"Chưa nhận phiên bản");
               const flags=d.watch?.[node] || [];
-              const features={ssh:"SSH",system:"Linux",ban:"Fail2ban",passwd:"Tài khoản",keys:"Khóa SSH",units:"Unit mới",limits:"Tài nguyên",docker:"Sự kiện Docker",apps:"RAM container"};
+              const features={applogs:"Log ứng dụng",ssh:"SSH",system:"Linux",ban:"Fail2ban",passwd:"Tài khoản",keys:"Khóa SSH",units:"Unit mới",limits:"Tài nguyên",docker:"Sự kiện Docker",apps:"RAM container"};
               const observed=Object.entries(features).filter(([key])=>flags.includes(key)).map(([,v])=>v);
               add(info,"small",observed.length?"Đã ghi nhận · "+observed.join(" · "):"Chưa nhận thông tin giám sát");
               const tools=add(row,"div","","flex");
@@ -1644,7 +1678,7 @@
                 add(box,"p","Theo lần gửi gần nhất. Chưa ghi nhận có thể do chưa bật hoặc chưa có dữ liệu.");
                 for(const [key,label] of Object.entries(features))
                   add(box,"small",label+" · "+(flags.includes(key)?"Đã ghi nhận":"Chưa ghi nhận"));
-                for (const [label,kind] of [["Tất cả sự kiện",""],["Đăng nhập lạ","login"],["Sự cố hệ thống","system"],["Sự kiện Docker","container"],["Tài nguyên vượt ngưỡng","resource"]])
+                for (const [label,kind] of [["Tất cả sự kiện",""],["Đăng nhập lạ","login"],["Sự cố hệ thống","system"],["Sự kiện Docker","container"],["Lỗi ứng dụng","app_log"],["Tài nguyên vượt ngưỡng","resource"]])
                   button(box,label,()=>{modal.close();$("filters").reset();$("country").value="";query="";$("host").value=node;$("kind").value=kind;navigate("log");});
               });
               button(tools,"Nhật ký",()=>{$("host").value=node; navigate("log");});
@@ -1667,6 +1701,7 @@
           if(d.hook) button(tools,"Tắt",()=>confirmChange("Tắt webhook","Coolify sẽ không gửi được sự kiện tới URL này.","stopHook",{},r=>keyFields(r,false)),"danger");
           add(hook,"p","Sự kiện Docker trực tiếp cần dịch vụ vps-guard-events trên máy chủ. Chỉ container có healthcheck mới báo trạng thái unhealthy hoặc healthy.");
           add(hook,"p","Bật cả sự kiện lỗi và thành công trong Coolify. Sau khi gửi thử, chọn Làm mới để kiểm tra lịch sử.");
+          appLogs(root,d.logApps||[]);
           websites(root,d.sites);
           const open=d.incidents.filter(x=>!x[3]);
           const [list]=block(root,d.openApps+" sự cố đang mở");
@@ -1848,7 +1883,7 @@
           );
           tag.style.setProperty("--tone", color[k]||"#ffbc77");
           add(tag.parentElement,"small",severity[d.levels[k]]+(d.signals[d.ids[i]]?" · "+d.signals[d.ids[i]]:""),"severity "+d.levels[k]);
-          const source = add(tr, "td", ip || "—");
+          const source = add(tr, "td", k==="app_log" ? d.items[i][4] : ip || "—");
           if (ip && d.regions?.[ip]) add(source, "small", d.regions[ip], "region");
           button(add(tr, "td"), total>1 ? total+" lần" : d.reviewed[i] ? "✓ Đã xem" : "Chi tiết", () => details(i, d));
         });
@@ -2017,6 +2052,7 @@
             for (const [k, label] of [
               ["scan", "Dò SSH"],
               ["ban", "Fail2ban"],
+              ["app_log", "Lỗi ứng dụng"],
             ]) {
               const l = add(controls, "label", "", "inline"),
                 cb = add(l, "input");

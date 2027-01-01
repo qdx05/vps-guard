@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 import urllib.request as req
 from datetime import datetime, timedelta, timezone
 
-VERSION = "3.6.0"
+VERSION = "3.7.0"
 BATCH_LIMIT = 32
 MAX_BODY = 32768
 env = os.environ
@@ -216,7 +216,7 @@ def next_delivery(validate=False):
 def valid_alert(e):
     return (
         isinstance(e, dict)
-        and e.get("k") in ("system", "container", "login", "scan", "ban", "file", "health", "docker", "resource", "normal")
+        and e.get("k") in ("app_log", "system", "container", "login", "scan", "ban", "file", "health", "docker", "resource", "normal")
         and type(e.get("t")) is int
         and all(isinstance(e.get(k), str) and len(e[k]) <= 260
                 for k in ("id", "ip", "info"))
@@ -359,7 +359,7 @@ def retention():
 
 
 RECOMMENDED = dict(scan=7,ban=14,trusted=7,login=90,system=30,apps=30,audit=90)
-LOG_TYPES = {"scan":"scan","ban":"ban","trusted":"trusted","login":"login","container":"apps",
+LOG_TYPES = {"app_log":"apps","scan":"scan","ban":"ban","trusted":"trusted","login":"login","container":"apps",
              "docker":"apps","system":"system","file":"system","health":"system",
              "normal":"system","resource":"system"}
 
