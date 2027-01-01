@@ -25,7 +25,8 @@ def audit(action):
     common.db.execute(
         "insert into audit(t,info) values(?,?)", (int(time.time()), action)
     )
-    common.db.execute("delete from audit where id <= (select max(id)-500 from audit)")
+    if not get("logPolicy"):
+        common.db.execute("delete from audit where id <= (select max(id)-500 from audit)")
     if get("chat") and action.startswith(
         (
             "Thêm passkey",

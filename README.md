@@ -1,6 +1,30 @@
-# VPS Guard 3.5.1
+# VPS Guard 3.6.0
 
 Hub dùng image đầy đủ, Agent có image gọn riêng. Mặc định chỉ gửi sự kiện, không có heartbeat, không truy vấn Coolify định kỳ và không gắn Docker socket. Dashboard chỉ cập nhật khi mở hoặc thao tác. Có giao diện sáng và tối. Trên iPhone dùng Safari → Chia sẻ → Thêm vào Màn hình chính. Trang cần có mạng, không lưu bản sao ngoại tuyến của dữ liệu quản trị.
+
+## Nhật ký trên Hub 3.6
+
+Từ bản 3.5.1 chỉ cần pull và triển khai lại Hub Oracle, giữ nguyên /state và Compose chung. Agent 3.5.1 tiếp tục hoạt động. Không có biến mới.
+
+- Bộ đếm chưa xem tính toàn bộ cảnh báo đang lưu trên Hub, kể cả các máy và ngày ngoài bộ lọc. Tự đánh dấu khi mở chi tiết từng sự kiện mặc định bật. Có thể tắt trên trình duyệt. Trạng thái đã xem dùng chung cho các phiên quản trị, không thay đổi thông báo Telegram.
+- Chọn từng dòng hoặc Chọn trang rồi bấm Đã xem hoặc Mở lại. Đã xem theo bộ lọc áp dụng cho mọi trang theo máy, thời gian, loại, từ khóa, mức độ, trạng thái và quốc gia đang hiển thị. Đã xem tất cả áp dụng cho toàn bộ nhật ký Hub. Hub giới hạn thao tác tại mốc bản ghi khi tải dữ liệu, kể cả khi tin mới có dấu thời gian cũ. Nếu mốc này đã bị dọn, hãy tải lại trang.
+- Bật Gom quét và chặn theo IP để xem tổng số cảnh báo, số chưa xem và thời điểm đầu, cuối theo VPS, loại và IP. Mở nhóm để xem từng bản ghi. Chọn nhóm sẽ xử lý tất cả bản ghi khớp trong nhóm. Số lần là số sự kiện Agent gửi sau khi lọc trùng. Đăng nhập vẫn hiện riêng. CSV vẫn xuất từng bản ghi, tối đa 1.000 dòng.
+- Hai tùy chọn hiển thị lưu trên trình duyệt. Khi bấm Lưu trữ có thể xem dung lượng SQLite, WAL và phần có thể tái sử dụng. Xóa bản ghi giải phóng trang cho lần ghi sau, kích thước tệp có thể giữ nguyên.
+
+### Thời hạn theo loại
+
+Nâng cấp giữ chính sách cũ cho tới khi bạn xác nhận lịch mới. Vào **Nhật ký → Lưu trữ → Điền lịch đề xuất → Xem trước khi lưu**. Điều chỉnh từng ô từ 1 đến 90 ngày. Màn hình xác nhận hiển thị số bản ghi hiện đã quá hạn. Lưu cần mật khẩu và mã TOTP nếu đã bật. Nên sao lưu nếu cần giữ lịch sử cũ. Dữ liệu quá hạn bắt đầu được dọn sau khi lưu.
+
+| Dữ liệu trên Hub | Đề xuất |
+|---|---:|
+| Cảnh báo quét SSH và SSH tin cậy | 7 ngày |
+| Fail2ban | 14 ngày |
+| Đăng nhập ngoài danh sách tin cậy | 90 ngày |
+| Hệ thống, tệp, lỗi giám sát, tài nguyên | 30 ngày |
+| Docker, lịch sử ứng dụng và sự cố đã đóng | 30 ngày |
+| Thao tác quản trị | 90 ngày |
+
+Lịch mới thay thế VG_RETENTION_DAYS và giới hạn số dòng cũ của lịch sử ứng dụng, sự cố đã đóng và thao tác quản trị. Hub dọn cục bộ khoảng mỗi giờ kể cả lúc ít sự kiện. Sự cố đang mở được giữ lại. Cửa sổ nhận diện nguồn SSH mới vẫn là 30 ngày. Không đổi dữ liệu /state của Agent, nhật ký Linux, tin Telegram hay bản sao lưu. Tăng số ngày không phục hồi dữ liệu đã bị xóa.
 
 ## Website và SSL trên Hub 3.5
 
@@ -163,7 +187,7 @@ Nâng Hub Oracle trước, sau đó kéo cùng phiên bản cho các Agent. Gi�
 - GET hoặc HEAD /health trả HTTP 200 khi Hub phản hồi. GET hoặc HEAD /ready kiểm tra thêm khả năng đọc bảng queue và alerts của SQLite. HTTP 503 khi không đọc được hoặc không lấy được khóa trong 250 ms. Hai đường dẫn chỉ trả trạng thái chung. Không xác nhận trạng thái từng Agent, khả năng ghi đĩa hoặc kết nối Telegram.
 - Trong Terminal container chạy `python3 /opt/guard/run.py queue` để xem số bản ghi đang chờ, cách ly và đã loại khi đầy. Không gửi yêu cầu mạng.
 - Chạy `python3 /opt/guard/run.py doctor` để xem các số liệu trên và kiểm tra thêm. Trên Hub, lệnh gọi /ready qua localhost. Trên Agent, lệnh kiểm tra quyền đọc file journal và Fail2ban, rồi gửi một yêu cầu xác thực tới POST /ingest. Hub 2.1 kiểm tra khóa, tên máy và SQLite, không ghi sự kiện hoặc gửi Telegram. Hub 2.0 chưa hỗ trợ yêu cầu thử này. Mã thoát 0 khi đạt và 1 khi có lỗi. Kiểm tra thành công không xóa bản ghi bị cách ly.
-- Agent khai báo User-Agent VPS-Guard-Agent/3.5.1 kèm URL dự án. Với HTTP 403, Hub:auth nghĩa là Hub không nhận được khóa hợp lệ, Hub:node nghĩa là tên máy không khớp khóa. Với source unconfirmed, đối chiếu CF-Ray trong Cloudflare Security Events nếu có. Có Ray ID chưa khẳng định Cloudflare chặn. User-Agent chỉ để định danh ứng dụng, không dùng làm bằng chứng xác thực.
+- Agent khai báo User-Agent VPS-Guard-Agent/3.6.0 kèm URL dự án. Với HTTP 403, Hub:auth nghĩa là Hub không nhận được khóa hợp lệ, Hub:node nghĩa là tên máy không khớp khóa. Với source unconfirmed, đối chiếu CF-Ray trong Cloudflare Security Events nếu có. Có Ray ID chưa khẳng định Cloudflare chặn. User-Agent chỉ để định danh ứng dụng, không dùng làm bằng chứng xác thực.
 - Agent chuyển bản ghi sai tên máy, sai định dạng sự kiện hoặc JSON hỏng sang bảng quarantine trong cùng giao dịch SQLite trước khi gửi bản ghi kế tiếp. Không tự sửa nguồn gốc, không gửi lại hay tự xóa các bản ghi này. Giữ thư mục dữ liệu riêng cho từng máy. Khi có bản ghi bị cách ly, đối chiếu cấu hình và lịch sử triển khai. Các lỗi HTTP vẫn giữ nguyên bản ghi để thử lại. Khi hàng chờ vượt 5.000 mục, giới hạn cũ vẫn áp dụng.
 
 ## Nâng cấp từ bản đang chạy
@@ -199,10 +223,10 @@ Vào Tin cậy → Xem đăng nhập SSH → Chi tiết → Tin cậy đăng nh�
 - Bảo mật → Thiết lập 2FA. Nhập thủ công khóa Base32 vào Authenticator bằng chế độ theo thời gian, SHA-1, 6 chữ số, 30 giây. Xác nhận bằng mã hiện tại. Lưu mã khôi phục duy nhất trong trình quản lý mật khẩu. Trang kết thúc mọi phiên. Chờ mã tiếp theo trước khi đăng nhập lại. Không gửi seed, OTP hoặc mã khôi phục cho bất kỳ ai.
 - Khi mất điện thoại, đăng nhập bằng VG_PASSWORD và mã khôi phục thay OTP. Trong phiên khôi phục, tắt và bật lại 2FA ngay để tạo secret và mã khôi phục mới. Nếu không còn cả hai phương án, cần quản trị viên có quyền truy cập hệ thống phục hồi an toàn. Không có mã mặc định.
 - Phiên hết hạn sau 30 phút không gửi yêu cầu hoặc tối đa 8 giờ. Hub khởi động lại sẽ kết thúc các phiên. Tối đa 6 phiên. Giới hạn chung 10 lần thử sai trong 60 giây, có thể chặn nhầm người quản trị khi bị spam. Nên giới hạn tần suất /login tại proxy. Giữ /ingest và /telegram cho Agent và Telegram khi cấu hình bộ lọc truy cập.
-- Sau năm lần xác thực Dashboard thất bại trong một phút sẽ báo qua Telegram nếu đã ghép, tối đa một lần mỗi 15 phút. Hub lưu 500 thao tác quản trị và hiển thị 50 gần nhất. Chỉ có một tài khoản quản trị. SQLite chứa seed TOTP, cần bảo vệ thư mục và bản sao lưu.
+- Sau năm lần xác thực Dashboard thất bại trong một phút sẽ báo qua Telegram nếu đã ghép, tối đa một lần mỗi 15 phút. Trước khi áp dụng lịch theo loại, Hub lưu 500 thao tác quản trị và hiển thị 50 gần nhất. Chỉ có một tài khoản quản trị. SQLite chứa seed TOTP, cần bảo vệ thư mục và bản sao lưu.
 - Telegram → Ghép bot riêng nếu chưa có liên kết. Mở liên kết, nhấn Start rồi kiểm tra. Link tồn tại 5 phút. Ngắt liên kết xóa người nhận và tin chờ trên Hub, không xóa webhook phía Telegram. Dùng BotFather để thu hồi token nếu bị lộ. Không chuyển bot đang dùng cho ứng dụng khác. Có thể tùy chỉnh scan/ban theo máy. Đăng nhập lạ và lỗi hệ thống vẫn được báo. Tin /ssh và đăng nhập mới chỉ chứa dải mạng và 6 ký tự đầu fingerprint. Tin cũ và tin đã xếp hàng không được sửa hồi tố.
 - File CSV chứa thông tin đầy đủ, tối đa 1.000 kết quả mới nhất theo bộ lọc. Lưu ở nơi riêng tư. Thẻ tổng hợp áp dụng bộ lọc máy và thời gian. Nhật ký có thêm tìm kiếm, loại và trạng thái. Tổng sự kiện bao gồm SSH tin cậy được ghi tại Hub. Biểu đồ là số cảnh báo dò SSH, không phải số gói mạng hay số lần nhập mật khẩu.
-- Agent đọc systemd journal và inotify, không heartbeat, không polling bot. Mặc định VG_SCAN_LIMIT=5 (2–100) và VG_SCAN_HOURS=6 (1–6) trên từng Agent. Đếm dòng log cùng IP trong cửa sổ thời gian và giới hạn lặp trong cùng khoảng thời gian. Hàng chờ tối đa 5.000 tin mỗi container. Quá giới hạn sẽ loại bản ghi cũ. Khi lỗi thử lại từ 5 giây đến 30 phút. Lỗi kéo dài có thể giữ hàng chờ. Hub báo số tin Telegram chờ, không thấy hàng chờ nội bộ Agent. Dọn bản ghi quá 30 ngày khi có sự kiện, tối đa một lần mỗi giờ.
+- Agent đọc systemd journal và inotify, không heartbeat, không polling bot. Mặc định VG_SCAN_LIMIT=5 (2–100) và VG_SCAN_HOURS=6 (1–6) trên từng Agent. Đếm dòng log cùng IP trong cửa sổ thời gian và giới hạn lặp trong cùng khoảng thời gian. Hàng chờ tối đa 5.000 tin mỗi container. Quá giới hạn sẽ loại bản ghi cũ. Khi lỗi thử lại từ 5 giây đến 30 phút. Lỗi kéo dài có thể giữ hàng chờ. Hub báo số tin Telegram chờ, không thấy hàng chờ nội bộ Agent. Thời hạn lưu trên Hub theo phần Nhật ký 3.6.
 - Bản này không xác nhận VPS online, không tự chặn IP, không mount docker.sock hoặc thư mục .ssh, không giám sát đầy đủ authorized_keys. Theo dõi /etc/passwd bị giới hạn khi host thay thế file bằng inode mới. Cần tạo lại Agent để cập nhật bind mount. Mount /var/log chỉ đọc nhưng cho phép xem nhiều log, chỉ sử dụng image đã kiểm tra. Thiết lập không thay thế kiểm toán bảo mật máy chủ.
 
 ## Cài mới và kiểm thử

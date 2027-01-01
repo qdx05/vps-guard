@@ -643,7 +643,30 @@
       #nodes {max-height:350px;overflow:auto}
       #nodes span,#matrix b {overflow-wrap:anywhere;min-width:0}
       #host {max-width:min(100%,220px)}
-      #appsCount {color:var(--fg);background:var(--btn);font-size:11px;padding:0 5px;border-radius:7px}
+      .logDays {display:grid;grid-template-columns:1fr 1fr;gap:12px}
+      .logDays label {display:flex;flex-direction:column;justify-content:space-between;gap:6px;font-size:13px}
+      #bulk {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:10px}
+      #bulk button {font-size:13px;padding:8px 11px}
+      #log label.pick {display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer}
+      .pick input {margin:0;padding:0;height:18px;flex-shrink:0}
+      #rows td:first-child small {display:block;margin:5px 0}
+      #rows tr.fresh td:first-child {border-left:3px solid var(--mint);padding-left:8px}
+      #logPrefs {flex-wrap:wrap;margin:12px 0 16px;gap:16px}
+      #log .row {flex-wrap:wrap}
+      @media(max-width:740px){
+        #log #filters {display:grid;grid-template-columns:1fr 1fr;gap:8px}
+        #log #filters #q,#log #filters #kind {grid-column:1/-1;min-width:0}
+        #log #filters select {width:100%;min-width:0}
+        #log #filters button {width:100%}
+        #logPrefs {gap:9px}
+        #log .pick {min-height:28px}
+        #log .tag {white-space:normal;overflow-wrap:anywhere}
+        #log .row h2 {font-size:16px}
+        #log .row .flex {flex-wrap:wrap}
+        #rows td {min-width:0;overflow-wrap:anywhere}
+        #rows tr {grid-template-columns:minmax(0,1fr) auto}
+      }
+      #unread,#appsCount {color:var(--fg);background:var(--btn);font-size:11px;padding:0 5px;border-radius:7px}
       @media(min-width:741px) and (max-width:930px) {
         nav button {flex-direction:column;gap:3px}
       }
@@ -718,7 +741,7 @@
         <div class="brand">VPS Guard</div>
         <nav>
           <span class="eyebrow">Quản lý</span> <button data-view="overview">Tổng quan</button
-          ><button data-view="log">Nhật ký</button><button data-view="rules">Tin cậy</button
+          ><button data-view="log">Nhật ký <span id="unread" hidden></span></button><button data-view="rules">Tin cậy</button
           ><button data-view="telegram">Telegram</button><button data-view="security">Bảo mật</button>
           <button data-view="fleet">VPS</button><button data-view="apps">Ứng dụng<span id="appsCount" hidden></span></button>
           <button id="theme">Giao diện</button>
@@ -741,7 +764,7 @@
             <select id="period" aria-label="Khoảng thời gian">
               <option value="24">24 giờ</option>
               <option value="168">7 ngày</option>
-              <option value="720">30 ngày</option>
+              <option value="720">30 ngày</option><option value="2160">90 ngày</option>
             </select>
             <button id="refresh" class="primary">Làm mới</button>
           </div>
@@ -774,7 +797,12 @@
         <section id="log">
           <div class="row">
             <h2>Nhật ký bảo mật</h2>
-            <button id="csv">Xuất CSV</button>
+            <div class="flex"><button id="storage">Lưu trữ</button><button id="csv">Xuất CSV</button></div>
+          </div>
+          <small id="unreadText" aria-live="polite"></small>
+          <div class="flex" id="logPrefs">
+            <label class="pick"><input type="checkbox" id="groupIP">Gom quét và chặn theo IP</label>
+            <label class="pick"><input type="checkbox" id="autoRead" checked>Đã xem khi mở chi tiết</label>
           </div>
           <details id="geoPanel">
             <summary>Quốc gia truy cập</summary>
@@ -807,6 +835,12 @@
             </select>
             <button class="primary">Tìm</button><button id="clearFilters" type="button">Xóa lọc</button>
           </form>
+          <div id="bulk">
+            <label class="pick"><input type="checkbox" id="pickPage">Chọn trang</label>
+            <button id="readPicked" disabled>Đã xem</button><button id="undoPicked" disabled>Mở lại</button>
+            <button id="readFilter" disabled>Đã xem theo bộ lọc</button>
+            <button id="readAll" disabled>Đã xem tất cả</button>
+          </div>
           <table>
             <thead>
               <tr>
@@ -1043,6 +1077,9 @@
         for (const k of ["fleet", "apps", "passkeyList", "rows", "pair", "entries", "audit", "content", "nodes", "cards", "matrix"])
           $(k).replaceChildren();
         $("q").value = query = "";
+        $("unread").hidden=true;
+        $("unreadText").textContent="";
+        for(const el of $("bulk").querySelectorAll("button,input")){el.onclick=el.onchange=null;el.disabled=true}
         $("login").reset();
         $("host").options.length = 1;
         countApps(0);
@@ -1225,10 +1262,120 @@
           "primary",
         );
       }
+      const autoRead=$("autoRead");
+      try {
+        autoRead.checked=localStorage.getItem("autoRead")!=="off";
+        $("groupIP").checked=localStorage.getItem("groupIP")==="on";
+      } catch {}
+      for (const pref of [autoRead,$("groupIP")]) pref.onchange=()=>{
+        try {localStorage.setItem(pref.id,pref.checked?"on":"off")} catch {}
+        if(pref.id==="groupIP") load();
+      };
+      const logNames={scan:"Quét SSH",ban:"Fail2ban",trusted:"SSH tin cậy",login:"SSH ngoài danh sách",system:"Hệ thống và tài nguyên",apps:"Ứng dụng và Docker",audit:"Thao tác quản trị"};
+      $("storage").onclick=async()=>{
+        show("Lưu trữ nhật ký");
+        const wait=add(box,"small","Đang tính dung lượng…");
+        try {
+          const d=await manage("storage");
+          if(!wait.isConnected)return;
+          wait.remove();
+          const mb=n=>(n/1048576).toLocaleString("vi-VN",{maximumFractionDigits:2})+" MiB";
+          add(box,"b",mb(d.size+d.wal)+" · "+d.count.toLocaleString("vi-VN")+" sự kiện");
+          add(box,"small","SQLite "+mb(d.size)+" · WAL "+mb(d.wal)+" · Có thể tái sử dụng "+mb(d.free)+". Không gồm bản sao lưu.");
+          add(box,"p",d.custom?"Đang dùng lịch theo loại, từ 1 đến 90 ngày.":"Đang dùng VG_RETENTION_DAYS cho cảnh báo, tối đa 500 thao tác và 1.000 dòng lịch sử ứng dụng. Các ô bên dưới là lịch sẽ dùng sau khi lưu.");
+          const grid=add(box,"div","","logDays"), inputs={};
+          for(const [key,label] of Object.entries(logNames)){
+            const x=field(grid,label+" (ngày)","number");
+            x.min=1;x.max=90;x.inputMode="numeric";x.value=d.days[key];
+            inputs[key]=x;
+          }
+          button(box,"Điền lịch đề xuất",()=>{
+            for(const [key,x] of Object.entries(inputs)) x.value=d.recommended[key];
+          });
+          button(box,"Xem trước khi lưu",async()=>{
+            try {
+              const days={};
+              for(const [key,x] of Object.entries(inputs)){
+                if(!Number.isInteger(+x.value)||+x.value<1||+x.value>90) throw Error("Hãy nhập số ngày nguyên từ 1 đến 90.");
+                days[key]=+x.value;
+              }
+              const preview=await manage("previewRetention",{days});
+              if(!grid.isConnected)return;
+              const count=Object.values(preview).reduce((a,b)=>a+b,0);
+              confirmChange("Áp dụng lịch lưu mới",
+                "Hiện có "+count+" bản ghi quá hạn theo lịch mới. Dữ liệu quá hạn sẽ tự xóa và không thể khôi phục từ dashboard. Giữ nguyên các sự cố đang mở. Lịch này thay thế VG_RETENTION_DAYS.",
+                "setRetention",{days,previous:d.days},r=>{
+                  for(const [k,name] of Object.entries(logNames))
+                    add(r,"small",name+" · "+days[k]+" ngày · "+preview[k]+" quá hạn");
+                  return keyFields(r,false);
+                });
+            }catch(e){issue(e)}
+          },"primary");
+        }catch(e){issue(e)}
+      };
+      async function reviewMany(d,mode,ids=[],done=true){
+        const msg=mode==="all"?"Đánh dấu toàn bộ sự kiện trên mọi VPS và mọi ngày đã lưu, kể cả ngoài bộ lọc?":
+          mode==="filtered"?"Đánh dấu tất cả sự kiện khớp bộ lọc hiện tại trên mọi trang?":
+          (done?"Đánh dấu đã xem ":"Mở lại ")+ids.length+" dòng đã chọn, gồm toàn bộ sự kiện trong từng nhóm?";
+        if(!confirm(msg))return;
+        try{
+          const result=await manage("reviewMany",{scope:d.scope,mode,ids,done});
+          say("Đã cập nhật "+result.changed+" sự kiện");
+          if(modal.open)modal.close();
+          if(view==="overview"||view==="log")load();
+        }catch(e){issue(e)}
+      }
+      function reviewBar(d) {
+        const count=$("unread");
+        count.hidden=!d.unread;
+        count.textContent=d.unread>999?"999+":String(d.unread);
+        $("unreadText").textContent=d.unread.toLocaleString("vi-VN")+" chưa xem trên tất cả VPS";
+        const checks=[...$("rows").querySelectorAll("input")];
+        const selected=()=>checks.filter(x=>x.checked).map(x=>x.value);
+        function update(){
+          const n=selected().length;
+          $("pickPage").checked=!!n && n===checks.length;
+          $("pickPage").indeterminate=!!n && n<checks.length;
+          $("pickPage").disabled=!checks.length;
+          $("readPicked").disabled=$("undoPicked").disabled=!n;
+          $("readPicked").textContent=n?"Đã xem ("+n+")":"Đã xem";
+        }
+        $("pickPage").onchange=()=>{for(const x of checks)x.checked=$("pickPage").checked;update()};
+        for(const x of checks) x.onchange=update;
+        update();
+        $("readPicked").onclick=()=>reviewMany(d,"selected",selected());
+        $("undoPicked").onclick=()=>reviewMany(d,"selected",selected(),false);
+        $("readFilter").disabled=!checks.length || !d.unread || d.scope.status==="done";
+        $("readFilter").onclick=()=>reviewMany(d,"filtered");
+        $("readAll").disabled=!d.unread;
+        $("readAll").onclick=()=>reviewMany(d,"all");
+      }
+      async function groupDetail(d,i,p=0){
+        const [t,n,k,ip]=d.items[i], [first,total,unread]=d.groups[i], ids=[d.ids[i]];
+        show(ip+" · "+n);
+        add(box,"b",d.labels[k]+" · "+total+" sự kiện · "+unread+" chưa xem");
+        add(box,"small","Đầu "+fmt(first,true)+" · Cuối "+fmt(t,true));
+        const actions=add(box,"div","","flex");
+        button(actions,unread?"Đánh dấu cả nhóm":"Mở lại cả nhóm",()=>reviewMany(d,"selected",ids,!!unread),"primary");
+        const list=add(box,"div");
+        try{
+          const r=await manage("groupRows",{scope:d.scope,mode:"selected",ids,page:p});
+          if(!list.isConnected)return;
+          for(const [ts,info,read] of r.rows){
+            const line=add(list,"div","","line");
+            add(line,"small",fmt(ts,true)+(read?" · Đã xem":" · Chưa xem"));
+            add(line,"div",info||d.labels[k]);
+          }
+          if(p)button(actions,"← Trước",()=>groupDetail(d,i,p-1));
+          if(r.more)button(actions,"Sau →",()=>groupDetail(d,i,p+1));
+          modal.scrollTop=0;
+        }catch(e){issue(e)}
+      }
       function details(i, d) {
         const row = d.items[i],
           id = d.ids[i],
           [t, n, k, ip, info] = row;
+        if(d.groups?.[i]?.[1]>1)return groupDetail(d,i);
         show("Chi tiết sự kiện");
         for (const [name, val] of Object.entries({
           "Thời gian (VN)": fmt(t, true),
@@ -1245,20 +1392,27 @@
           add(a, "div", val || "—");
         }
         const controls = add(box, "div", "", "flex");
-        button(
-          controls,
-          d.reviewed[i] ? "Mở lại" : "Đánh dấu đã xem",
-          async () => {
-            try {
-              await manage("review", { id, done: !d.reviewed[i] });
-              modal.close();
-              load(page);
-            } catch (e) {
-              issue(e);
-            }
-          },
-          "primary",
-        );
+        const activeRow=$("rows").children[i];
+        let read=d.reviewed[i];
+        const mark=button(controls,read?"Mở lại":"Đánh dấu đã xem",()=>setRead(!read,true),"primary");
+        async function setRead(done,close){
+          mark.disabled=true;
+          try {
+            await manage("review",{id,done});
+            read=done;
+            if(close && mark.isConnected)modal.close();
+            if(!activeRow?.isConnected)return;
+            mark.textContent=read?"Mở lại":"Đánh dấu đã xem";
+            if(d.scope.status){load(page);return}
+            const delta=Number(read)-Number(d.reviewed[i]);
+            d.unread=Math.max(0,d.unread-delta);
+            d.reviewed[i]=read;
+            activeRow.classList.toggle("fresh",!read);
+            activeRow.querySelector("button").textContent=read?"✓ Đã xem":"Chi tiết";
+            reviewBar(d);
+          } catch(e){issue(e)} finally {mark.disabled=false}
+        }
+        if(autoRead.checked && !read)setRead(true,false);
         if (ip)
           button(controls, "Lọc theo IP", () => {
             modal.close();
@@ -1589,6 +1743,7 @@
       };
       $("country").onchange=()=>load();
       function render(d) {
+        model={mfa:d.mfa};
         if(d.countries) {
           renderCountries(d.countries);drawMap(d.countries);
           $("ranks").replaceChildren();
@@ -1678,7 +1833,12 @@
         $("rows").replaceChildren();
         d.items.forEach(([t, n, k, ip], i) => {
           const tr = add($("rows"), "tr");
-          add(tr, "td", fmt(t, true));
+          tr.classList.toggle("fresh",!d.reviewed[i]);
+          const cell=add(tr,"td"), pick=add(cell,"label","","pick"), check=add(pick,"input");
+          check.type="checkbox";check.value=d.ids[i];check.setAttribute("aria-label","Chọn dòng "+(i+1));
+          add(pick,"span",fmt(t,true));
+          const [first,total,unread]=d.groups?.[i]||[];
+          if(total>1)add(cell,"small","Từ "+fmt(first,true)+" · "+unread+" chưa xem");
           add(tr, "td", n);
           const tag = add(
             add(tr, "td"),
@@ -1690,8 +1850,9 @@
           add(tag.parentElement,"small",severity[d.levels[k]]+(d.signals[d.ids[i]]?" · "+d.signals[d.ids[i]]:""),"severity "+d.levels[k]);
           const source = add(tr, "td", ip || "—");
           if (ip && d.regions?.[ip]) add(source, "small", d.regions[ip], "region");
-          button(add(tr, "td"), d.reviewed[i] ? "✓ Đã xem" : "Chi tiết", () => details(i, d));
+          button(add(tr, "td"), total>1 ? total+" lần" : d.reviewed[i] ? "✓ Đã xem" : "Chi tiết", () => details(i, d));
         });
+        reviewBar(d);
         $("empty").textContent = d.items.length
           ? ""
           : "Chưa có sự kiện phù hợp. Thử đổi thời gian hoặc xóa bộ lọc.";
@@ -1702,6 +1863,7 @@
       function params(p) {
         return new URLSearchParams({
           h: $("period").value,
+          group:$("groupIP").checked?1:0,
           node: $("host").value,
           geo: $("geoPanel").open ? 1 : 0,
           country: $("geoPanel").open ? $("country").value : "",
@@ -1715,9 +1877,11 @@
       }
       async function load(p = 0) {
         const id = ++seq;
+        for(const el of $("bulk").querySelectorAll("input,button"))el.disabled=true;
         try {
           const d = await api("/api", params(p));
           if (id !== seq) return;
+          if(p && !d.items.length)return load();
           page = p;
           end = d.end;
           $("auth").hidden = true;

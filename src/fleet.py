@@ -108,7 +108,8 @@ def signal(ref, label, event, state, note):
     now = int(time.time())
     db = common.db
     db.execute("insert into history(t,label,event) values(?,?,?)", (now, label, event))
-    db.execute("delete from history where id <= (select max(id)-1000 from history)")
+    if not common.get("logPolicy"):
+        db.execute("delete from history where id <= (select max(id)-1000 from history)")
     msg = None
     if state == "bad":
         if db.execute("update incidents set hits=hits+1 where ref=? and ended is null",
@@ -125,7 +126,8 @@ def signal(ref, label, event, state, note):
         msg = "🔔 Thông báo"
     if msg:
         note(f"{msg} · {label}\n{event} · {common.stamp(now)} VN")
-    db.execute("delete from incidents where ended is not null and id <= "
+    if not common.get("logPolicy"):
+        db.execute("delete from incidents where ended is not null and id <= "
                "(select max(id)-1000 from incidents)")
 
 

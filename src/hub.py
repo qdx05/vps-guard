@@ -1,6 +1,7 @@
 import location
 import fleet
 import sites
+import logbook
 import admin
 import passkeys
 import sqlite3
@@ -186,13 +187,14 @@ def remember_version(node, headers):
 def save(e):
     if not common.valid_alert(e):
         return 400
-    if e["t"] < time.time() - common.retention() or e["t"] > time.time() + 300:
-        print("Ignored alert outside time window", e["n"], flush=True)
-        return 200
-    clean()
     kind = e["k"]
     if kind == "login" and admin.trusted(e["n"], e["ip"], e["info"], e["t"]):
         kind = "trusted"
+    lifetime = common.policy()[common.LOG_TYPES[kind]] * 86400
+    if e["t"] < time.time() - lifetime or e["t"] > time.time() + 300:
+        print("Ignored alert outside time window", e["n"], flush=True)
+        return 200
+    clean()
     r = common.db.execute(
         "insert or ignore into alerts values(?,?,?,?,?,?)",
         (e["n"] + e["id"], e["t"], e["n"], kind, e["ip"], e["info"]),
@@ -712,6 +714,8 @@ class Web(http.server.BaseHTTPRequestHandler):
                         result["lost"] = int(get("dropped","0"))
                         if data.get("apps",True):
                             result["sites"] = sites.summary()
+                    elif data["action"] in logbook.ACTIONS:
+                        result = logbook.change(data,sid,PASSWORD,filters)
                     elif data["action"] in sites.ACTIONS:
                         result = sites.change(data,sid,PASSWORD)
                     elif data["action"] in fleet.ACTIONS:
@@ -744,10 +748,13 @@ class Web(http.server.BaseHTTPRequestHandler):
                     return self.reply({}, 400)
                 if (n and n not in fleet.names(keys)) or (kind and kind not in LABEL):
                     return self.reply({}, 400)
+                h = h if h in (24,168,720,2160) else 24
+                group = q.get("group",[""])[0]=="1" and q.get("export",[""])[0]!="1"
+                country = q.get("country",[""])[0] if q.get("geo",[""])[0]=="1" else ""
                 with lock:
                     d = snapshot(
                         n,
-                        h if h in (24, 168, 720) else 24,
+                        h,
                         kind,
                         search,
                         page,
@@ -755,10 +762,17 @@ class Web(http.server.BaseHTTPRequestHandler):
                         q.get("status", [""])[0],
                         q.get("export", [""])[0] == "1", level,
                     )
+                    anchor,d["unread"] = logbook.snapshot_id()
+                    d["scope"] = dict(anchor=anchor,end=d["end"],node=n,h=h,kind=kind,search=search,
+                                      status=q.get("status",[""])[0],level=level,country=country,group=group)
                 if q.get("geo", [""])[0] == "1":
-                    geography(d, n, h if h in (24,168,720) else 24, kind, search, page,
+                    geography(d, n, h, kind, search, page,
                               q.get("status", [""])[0], q.get("export", [""])[0] == "1",
                               q.get("country", [""])[0], level)
+                if group and anchor:
+                    with lock:
+                        sql,args = logbook.scope_sql(d["scope"],filters)
+                    logbook.grouped(d,sql,args,page)
                 with lock:
                     d["signals"] = dict(common.db.execute(
                         "select id,detail from signals where id in (select value from json_each(?))",
@@ -836,6 +850,7 @@ def run():
     if env.get("VG_AUTO_BACKUP") == "1":
         import archive_db
         start(lambda: archive_db.periodic(note))
+    start(logbook.maintenance)
     sites.init(note)
     start(lambda: sites.monitor(note))
     if sites.configured():

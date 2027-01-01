@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 import urllib.request as req
 from datetime import datetime, timedelta, timezone
 
-VERSION = "3.5.1"
+VERSION = "3.6.0"
 BATCH_LIMIT = 32
 MAX_BODY = 32768
 env = os.environ
@@ -73,8 +73,12 @@ def init():
         counter INTEGER NOT NULL, used INTEGER
     );
     CREATE TABLE IF NOT EXISTS trust(id INTEGER PRIMARY KEY AUTOINCREMENT,node TEXT,identity TEXT,name TEXT,created INTEGER,expires INTEGER, UNIQUE(node,identity));
+    CREATE INDEX IF NOT EXISTS history_time ON history(t);
+    CREATE INDEX IF NOT EXISTS end_time ON incidents(ended);
+    CREATE INDEX IF NOT EXISTS incident_status ON incidents((ended is null) desc,id desc);
     CREATE TABLE IF NOT EXISTS reviewed(id TEXT PRIMARY KEY,t INTEGER);
     CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT,t INTEGER,info TEXT);
+    CREATE INDEX IF NOT EXISTS audit_time ON audit(t);
     CREATE TABLE IF NOT EXISTS local_log(t INTEGER,identity TEXT);
     CREATE TABLE IF NOT EXISTS queue(id INTEGER PRIMARY KEY AUTOINCREMENT,body TEXT);
     CREATE TABLE IF NOT EXISTS quarantine(
@@ -354,10 +358,41 @@ def retention():
         return 2592000
 
 
+RECOMMENDED = dict(scan=7,ban=14,trusted=7,login=90,system=30,apps=30,audit=90)
+LOG_TYPES = {"scan":"scan","ban":"ban","trusted":"trusted","login":"login","container":"apps",
+             "docker":"apps","system":"system","file":"system","health":"system",
+             "normal":"system","resource":"system"}
+
+
+def policy():
+    raw = get("logPolicy")
+    if raw:
+        return json.loads(raw)
+    return dict.fromkeys(RECOMMENDED,retention()//86400)
+
+
+def expire(days,now,preview=False):
+    op = "select count(*)" if preview else "delete"
+    def run(sql,args):
+        cur = db.execute(op+sql,args)
+        return cur.fetchone()[0] if preview else cur.rowcount
+    counts = {name:0 for name in RECOMMENDED}
+    for kind,group in LOG_TYPES.items():
+        counts[group] += run(" from alerts where k=? and t<?",(kind,now-days[group]*86400))
+    counts["audit"] += run(" from audit where t<?",(now-days["audit"]*86400,))
+    cutoff = now-days["apps"]*86400
+    counts["apps"] += run(" from history where t<?",(cutoff,))
+    counts["apps"] += run(" from incidents where ended is not null and ended<?",(cutoff,))
+    return counts
+
+
 def clean():
     now = int(time.time())
     if now - int(get("clean", "0")) > 3600:
-        db.execute("delete from alerts where t<?", (now - retention(),))
+        if get("logPolicy"):
+            expire(policy(),now)
+        else:
+            db.execute("delete from alerts where t<?", (now - retention(),))
         db.execute("delete from signals where id not in (select id from alerts)")
         db.execute("delete from seen_source where last<?", (now-2592000,))
         db.execute("delete from login_country where last<?", (now-2592000,))
