@@ -805,7 +805,7 @@
               <option value="open">Chưa xem</option>
               <option value="done">Đã xem</option>
             </select>
-            <button class="primary">Tìm</button><button id="reset" type="button">Xóa lọc</button>
+            <button class="primary">Tìm</button><button id="clearFilters" type="button">Xóa lọc</button>
           </form>
           <table>
             <thead>
@@ -1734,7 +1734,7 @@
         query = $("q").value.trim();
         load();
       };
-      $("reset").onclick = () => {
+      $("clearFilters").onclick = () => {
         $("country").value="";
         query = $("q").value = $("kind").value = $("status").value = $("level").value = "";
         load();
