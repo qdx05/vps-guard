@@ -1,6 +1,32 @@
-# VPS Guard 3.4.0
+# VPS Guard 3.5.0
 
 Hub dùng image đầy đủ, Agent có image gọn riêng. Mặc định chỉ gửi sự kiện, không có heartbeat, không truy vấn Coolify định kỳ và không gắn Docker socket. Dashboard chỉ cập nhật khi mở hoặc thao tác. Có giao diện sáng và tối. Trên iPhone dùng Safari → Chia sẻ → Thêm vào Màn hình chính. Trang cần có mạng, không lưu bản sao ngoại tuyến của dữ liệu quản trị.
+
+## Website và SSL trên Hub 3.5
+
+Nếu đang dùng 3.4, chỉ cập nhật Hub trên Oracle. Giữ nguyên Compose chung, khóa, volume và Agent. Vào **Ứng dụng → Website & SSL** để thêm tên miền, bật, tắt, thay chu kỳ hoặc gỡ ngay. Thay đổi cần mật khẩu quản trị và mã TOTP nếu đã bật. Danh sách nằm trong SQLite của Hub. Không cần triển khai lại khi chỉnh từng website.
+
+### Chọn cách nhận website
+
+1. **Thủ công**. Không cần API. Thêm hostname công khai do bạn quản lý, ví dụ app.example.org.
+2. **Webhook**. Nếu đã kết nối webhook Coolify, khi không cấu hình API, một lần triển khai thành công có trường fqdn có thể thêm tên miền vào danh sách chờ. Không nhập preview. Không tự kiểm tra website mới cho tới khi bạn bật. Không cần khóa API cho chế độ này.
+3. **Đồng bộ API**. Dùng cho website đã tồn tại và nhiều máy chủ. Tạo token Coolify riêng chỉ có quyền read, phạm vi đúng team. Bật API trên Coolify và cho phép Hub truy cập. Thêm hai dòng dưới vào environment của hub trong Compose cũ nếu chưa có. Compose mẫu Oracle đã chứa hai dòng này.
+
+```yaml
+      VG_COOLIFY_URL: "${VG_COOLIFY_URL:-}"
+      VG_COOLIFY_TOKEN: "${VG_COOLIFY_TOKEN:-}"
+```
+
+Trong Coolify, đặt VG_COOLIFY_URL bằng địa chỉ HTTPS của bảng quản trị Coolify, ví dụ https://coolify.example.org, không kèm /api/v1. Đặt VG_COOLIFY_TOKEN bằng token read, không dùng token Telegram. Không chia sẻ token hay đưa vào Agent. Cập nhật Hub một lần. Kiểm tra **Ứng dụng → Website & SSL**, bấm **Làm mới** để xem kết quả. **Đồng bộ ngay** chỉ yêu cầu lấy lại danh sách một lần, xử lý ở nền.
+
+Hub đọc GET /api/v1/servers và GET /api/v1/servers/{uuid}/domains cho từng máy. Ba máy tương ứng bốn yêu cầu mỗi đợt. Chỉ đồng bộ khi Hub khởi động, người quản trị yêu cầu hoặc nhận webhook deployment_success, status_changed, test. Không có lịch quét API. Các sự kiện gần nhau được gom với khoảng nghỉ 120 giây sau mỗi đợt tự động. API trả lỗi hoặc không có máy thì giữ danh sách. Không lưu phản hồi gốc.
+
+- Khi có API, webhook chỉ kích hoạt đồng bộ. Nguồn dữ liệu là danh sách từ API. **Tự bật website mới** mặc định tắt. Khi bật, chỉ tên miền API mới ở các lần đồng bộ tiếp theo bắt đầu kiểm tra mỗi 15 phút. Website cũ, website đã tắt và lịch riêng giữ nguyên.
+- Website do API quản lý bị gỡ sau hai đợt thành công liên tiếp không còn tên miền. Nếu Coolify không gửi sự kiện xóa, dùng Đồng bộ ngay. Thay đổi phạm vi quyền cũng có thể làm tên miền biến mất. Tắt để giữ tùy chọn khi tên miền vẫn còn trên Coolify. Gỡ không ngăn lần phát hiện sau. Website thủ công và VG_SITES không bị xóa theo API.
+- VG_SITES cũ vẫn được nhập khi nâng cấp, tối đa 10 hostname. Tắt hoặc gỡ trên dashboard được giữ qua lần khởi động sau với cùng cấu hình. Bỏ một tên khỏi biến sẽ gỡ mục nguồn VG_SITES. Giới hạn danh sách dashboard là 256 tên miền. Các hostname trùng được gộp.
+- Website đã bật được kiểm tra HTTPS HEAD / trên cổng 443 theo chu kỳ 5, 15, 30 phút, 1, 3, 6, 12 hoặc 24 giờ. Lịch có thể trễ khi chờ phản hồi. Hub không theo chuyển hướng. HTTP 200–399 được tính là đạt. Cảnh báo chứng chỉ còn dưới 15 ngày. CDN có thể che trạng thái máy gốc. Trang yêu cầu xác thực hay từ chối HEAD có thể báo lỗi. Tắt hoặc gỡ sẽ đóng sự cố HTTPS và TLS của tên miền. Muốn không có kiểm tra định kỳ, tắt tất cả website và giữ tự bật ở trạng thái tắt.
+
+Tham khảo [Webhook](https://coolify.io/docs/core/notifications/channels/webhook/payload-reference), [quyền API](https://coolify.io/docs/api/permissions) và [tên miền theo máy](https://coolify.io/docs/api/endpoints/servers/get-domains-by-server-uuid).
 
 ## Thiết lập 3.4 trên Coolify
 
@@ -112,7 +138,7 @@ Giữ nguyên khóa, volume, tên máy và cổng. Kéo image mới cho Oracle t
 ### Tùy chọn, mặc định tắt
 
 - Agent `VG_LIMITS=90,90,85` đặt phần trăm CPU, RAM, đĩa. Đọc /proc và filesystem chứa /logs, /state mỗi phút. Số đo phản ánh những gì container nhìn thấy. Báo sau hai mẫu liên tiếp đạt ngưỡng, báo phục hồi sau hai mẫu thấp hơn ngưỡng ít nhất 5 điểm. Không gửi chỉ số định kỳ. Xem trong Nhật ký và Telegram.
-- Hub `VG_SITES=example.org,www.example.org` chỉ bật cho website của bạn chấp nhận HEAD /. Tối đa 10 hostname công khai, không điền URL, cổng hoặc đường dẫn. Khi bật, Hub kiểm tra HTTPS cổng 443 lúc chạy và cách 15 phút sau mỗi vòng, không theo redirect. HTTP 200–399 được coi là đạt. Cảnh báo chứng chỉ còn dưới 15 ngày. Đây là kiểm tra từ Hub tới điểm kết thúc TLS, có thể là CDN. Kết quả chỉ ghi khi đổi trạng thái. Để trống nếu muốn hoàn toàn theo sự kiện.
+- Hub hỗ trợ VG_SITES và quản lý trong Ứng dụng → Website & SSL. Xem phần 3.5 ở đầu tài liệu.
 - Thử cục bộ bằng `python3 -B -m unittest discover -s tests`. Các test dùng dữ liệu giả, máy chủ HTTP loopback và mô phỏng website. Khi triển khai thật, kiểm tra thêm lời gọi webhook và nhận Telegram.
 
 ## Face ID và passkey
@@ -137,7 +163,7 @@ Nâng Hub Oracle trước, sau đó kéo cùng phiên bản cho các Agent. Gi�
 - GET hoặc HEAD /health trả HTTP 200 khi Hub phản hồi. GET hoặc HEAD /ready kiểm tra thêm khả năng đọc bảng queue và alerts của SQLite. HTTP 503 khi không đọc được hoặc không lấy được khóa trong 250 ms. Hai đường dẫn chỉ trả trạng thái chung. Không xác nhận trạng thái từng Agent, khả năng ghi đĩa hoặc kết nối Telegram.
 - Trong Terminal container chạy `python3 /opt/guard/run.py queue` để xem số bản ghi đang chờ, cách ly và đã loại khi đầy. Không gửi yêu cầu mạng.
 - Chạy `python3 /opt/guard/run.py doctor` để xem các số liệu trên và kiểm tra thêm. Trên Hub, lệnh gọi /ready qua localhost. Trên Agent, lệnh kiểm tra quyền đọc file journal và Fail2ban, rồi gửi một yêu cầu xác thực tới POST /ingest. Hub 2.1 kiểm tra khóa, tên máy và SQLite, không ghi sự kiện hoặc gửi Telegram. Hub 2.0 chưa hỗ trợ yêu cầu thử này. Mã thoát 0 khi đạt và 1 khi có lỗi. Kiểm tra thành công không xóa bản ghi bị cách ly.
-- Agent khai báo User-Agent VPS-Guard-Agent/3.4.0 kèm URL dự án. Với HTTP 403, Hub:auth nghĩa là Hub không nhận được khóa hợp lệ, Hub:node nghĩa là tên máy không khớp khóa. Với source unconfirmed, đối chiếu CF-Ray trong Cloudflare Security Events nếu có. Có Ray ID chưa khẳng định Cloudflare chặn. User-Agent chỉ để định danh ứng dụng, không dùng làm bằng chứng xác thực.
+- Agent khai báo User-Agent VPS-Guard-Agent/3.5.0 kèm URL dự án. Với HTTP 403, Hub:auth nghĩa là Hub không nhận được khóa hợp lệ, Hub:node nghĩa là tên máy không khớp khóa. Với source unconfirmed, đối chiếu CF-Ray trong Cloudflare Security Events nếu có. Có Ray ID chưa khẳng định Cloudflare chặn. User-Agent chỉ để định danh ứng dụng, không dùng làm bằng chứng xác thực.
 - Agent chuyển bản ghi sai tên máy, sai định dạng sự kiện hoặc JSON hỏng sang bảng quarantine trong cùng giao dịch SQLite trước khi gửi bản ghi kế tiếp. Không tự sửa nguồn gốc, không gửi lại hay tự xóa các bản ghi này. Giữ thư mục dữ liệu riêng cho từng máy. Khi có bản ghi bị cách ly, đối chiếu cấu hình và lịch sử triển khai. Các lỗi HTTP vẫn giữ nguyên bản ghi để thử lại. Khi hàng chờ vượt 5.000 mục, giới hạn cũ vẫn áp dụng.
 
 ## Nâng cấp từ bản đang chạy

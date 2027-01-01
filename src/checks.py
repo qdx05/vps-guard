@@ -194,7 +194,7 @@ def probe(host):
                 return response.status, int(remaining // 86400)
 
 
-def site(host, note):
+def site(host, note, rev=None):
     import fleet
     import http.client
 
@@ -204,6 +204,10 @@ def site(host, note):
     except (OSError, ValueError, http.client.HTTPException) as exc:
         status, days, reason = 0, None, type(exc).__name__
     with common.lock, common.db:
+        if rev is not None and not common.db.execute(
+                "update sites set last=?,code=?,days=? where host=? and rev=? and enabled=1",
+                (int(time.time()),status,days,host,rev)).rowcount:
+            return  # deleted or reconfigured while the request was in flight
         for kind, fail, detail in (
             ("https", not 200 <= status < 400, reason),
             ("tls", days is not None and days < 15, f"Còn {days} ngày"),
@@ -216,18 +220,3 @@ def site(host, note):
             if bool(active) != fail:
                 fleet.signal(ref, fleet.GROUPS[kind] + " · " + host, detail,
                              "bad" if fail else "good", note)
-
-
-def websites(config, note):
-    hosts = list(dict.fromkeys(x.strip().lower() for x in config.split(",")))
-    if len(hosts) > 10 or not all(len(h) <= 253 and re.fullmatch(
-            r"(?:[a-z0-9][a-z0-9-]{0,62}\.)+[a-z]{2,63}", h) for h in hosts):
-        msg = "Tạm tắt kiểm tra website. VG_SITES cần 1–10 tên miền, không kèm https:// hoặc đường dẫn."
-        print(msg, flush=True)
-        with common.lock, common.db:
-            note(msg)
-        return
-    while True:
-        for host in hosts:
-            site(host, note)
-        time.sleep(900)

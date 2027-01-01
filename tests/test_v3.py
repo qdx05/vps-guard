@@ -196,7 +196,9 @@ class FleetTests(unittest.TestCase):
             checks.monitor(value, agent.record)
         self.assertEqual(common.db.execute("select count(*) from queue").fetchone()[0], 1)
         with patch.object(checks, "probe") as probe:
-            checks.websites("https://example.org/private", self.notes.append)
+            import sites
+            with patch.dict(common.env,VG_SITES="https://example.org/private"):
+                sites.init(self.notes.append)
             probe.assert_not_called()
         self.assertNotIn("private", self.notes[0])
         self.assertIn("VG_SITES", self.notes[0])

@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 import urllib.request as req
 from datetime import datetime, timedelta, timezone
 
-VERSION = "3.4.0"
+VERSION = "3.5.0"
 BATCH_LIMIT = 32
 MAX_BODY = 32768
 env = os.environ
@@ -56,6 +56,9 @@ def init():
     CREATE TABLE IF NOT EXISTS signals(id TEXT PRIMARY KEY,detail TEXT);
     CREATE TABLE IF NOT EXISTS seen_source(n TEXT,feature TEXT,value TEXT,last INTEGER,PRIMARY KEY(n,feature,value));
     CREATE TABLE IF NOT EXISTS login_country(n TEXT,cc TEXT,last INTEGER,PRIMARY KEY(n,cc));
+    CREATE TABLE IF NOT EXISTS sites(host TEXT PRIMARY KEY,source TEXT,enabled INTEGER,
+        minutes INTEGER DEFAULT 15,last INTEGER DEFAULT 0,code INTEGER,days INTEGER,
+        missing INTEGER DEFAULT 0,rev TEXT);
     CREATE TABLE IF NOT EXISTS versions(n TEXT PRIMARY KEY,v TEXT);
     CREATE TABLE IF NOT EXISTS agents(name TEXT PRIMARY KEY,description TEXT,hash TEXT UNIQUE);
     CREATE TABLE IF NOT EXISTS hook_seen(ref TEXT PRIMARY KEY,hash TEXT,t INTEGER);

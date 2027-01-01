@@ -437,6 +437,8 @@
         right: 20px;
         max-width: 90%;
         background: #20554b;
+        color: white;
+        pointer-events: none;
         border: 1px solid #41998a;
         padding: 14px 22px;
         border-radius: 12px;
@@ -661,6 +663,9 @@
         nav button {width:100%}
         .fleetBlock .row {align-items:flex-start}
       }
+      #siteRows {max-height:52vh;overflow:auto;margin-top:10px}
+      #websites [hidden] {display:none}
+      #websites .row>div {min-width:0;max-width:100%}
       #geoPanel {border-block:1px solid var(--line);margin-top:14px;padding:12px 0}
       #geoPanel summary {cursor:pointer;color:var(--mint);font-weight:600}
       #geoPanel .flex {flex-wrap:wrap;margin-top:10px}
@@ -1375,6 +1380,73 @@
         add(row,"h2",title);
         return [section,add(row,"div","","flex")];
       }
+      function websites(root, s) {
+        const [panel, tools]=block(root,"Website & SSL");
+        panel.id="websites";
+        const duration=n=>n===1440?"1 ngày":n%60?n+" phút":n/60+" giờ";
+        function edit(row) {
+          const [host,,enabled,minutes,,,,,rev]=row || ["","",1,15];
+          confirmChange(host?"Cấu hình website":"Thêm website",
+            "Hub kiểm tra HTTPS tại / bằng HEAD, không đi theo chuyển hướng. Chỉ thêm tên miền công khai bạn quản lý.",
+            "siteSave",{rev:rev||""}, r=>{
+              const name=field(r,"Tên miền");
+              name.placeholder="app.example.com";
+              name.value=host; name.readOnly=!!host;
+              name.autocapitalize="none"; name.spellcheck=false;
+              const period=add(add(r,"label","Chu kỳ kiểm tra"),"select");
+              for(const n of s.intervals) period.add(new Option(duration(n),n,false,n===minutes));
+              const mode=add(add(r,"label","Giám sát HTTPS"),"select");
+              mode.add(new Option("Bật","on",false,!!enabled));
+              mode.add(new Option("Tắt","off",false,!enabled));
+              const verify=keyFields(r,false);
+              return ()=>{
+                const h=name.value.trim().toLowerCase();
+                if(!h.includes(".") || /[\s/:?#@]/.test(h)) throw Error("Chỉ nhập tên miền, ví dụ app.example.com");
+                if(!host && s.rows.some(x=>x[0]===h)) throw Error("Tên miền đã có. Chọn Cấu hình để sửa.");
+                return {...verify(),host:h,enabled:mode.value==="on",minutes:Number(period.value)};
+              };
+            });
+        }
+        button(tools,"Thêm website",()=>edit(),"primary");
+        const count=s.rows.filter(x=>x[2]).length;
+        add(panel,"p",count+" / "+s.rows.length+" đang theo dõi · Báo khi trạng thái thay đổi hoặc chứng chỉ còn dưới 15 ngày.");
+        if(s.api) {
+          button(tools,"Đồng bộ ngay",()=>confirmChange("Đồng bộ Coolify","Đọc danh sách máy và tên miền một lần. Sau khi gửi yêu cầu, chọn Làm mới để xem kết quả.","siteSync",{},r=>keyFields(r,false)));
+          const settings=add(panel,"div","","row");
+          add(settings,"small",s.auto?"Tự bật tên miền API mới · 15 phút":"Tên miền API mới chờ bạn bật");
+          button(settings,s.auto?"Tắt tự động":"Tự bật website mới",()=>confirmChange("Website mới từ Coolify",
+            s.auto?"Các website hiện tại giữ nguyên.":"Chỉ áp dụng cho tên miền mới ở lần đồng bộ sau. Hub sẽ gửi HEAD mỗi 15 phút. Chỉ bật nếu bạn quản lý toàn bộ tên miền.",
+            "siteAuto",{enabled:!s.auto},r=>keyFields(r,false)));
+          add(panel,"small",s.message+(s.synced?" · Thành công gần nhất "+fmt(s.synced,true):""));
+        } else {
+          add(panel,"small","Webhook có thể đề xuất tên miền khi triển khai. Muốn lấy cả các ứng dụng cũ, cấu hình VG_COOLIFY_URL và VG_COOLIFY_TOKEN quyền read trên Hub.");
+        }
+        if(!s.rows.length) add(panel,"p","Chưa có website. Hub chưa gửi yêu cầu kiểm tra HTTPS.");
+        if(s.rows.length>5) {
+          const filter=field(panel,"Tìm tên miền","search");
+          filter.oninput=()=>panel.querySelectorAll("[data-site]").forEach(el=>el.hidden=!el.dataset.site.includes(filter.value.trim().toLowerCase()));
+        }
+        const rows=add(panel,"div"); rows.id="siteRows";
+        for(const row of s.rows) {
+          const [host,source,enabled,minutes,last,code,days,missing,rev]=row;
+          const problem=enabled && last && (code<200 || code>=400 || (days!==null && days<15));
+          const item=add(rows,"div","","row line"+(problem?" urgent":""));
+          item.dataset.site=host;
+          const info=add(item,"div");
+          add(info,"b",host);
+          const origin={env:"VG_SITES",manual:"Thủ công",hook:"Webhook",api:"Coolify"}[source];
+          add(info,"small",origin+" · "+(enabled?"Mỗi "+duration(minutes):"Đã tắt"));
+          if(enabled) add(info,"small",last?((code?"HTTP "+code:"Lỗi kết nối")+(days!==null?" · SSL còn "+days+" ngày":"")+" · "+fmt(last,true)):"Chờ kiểm tra");
+          if(missing) add(info,"small","Không có trong lần đồng bộ gần nhất. Sẽ gỡ nếu tiếp tục vắng mặt.");
+          const actions=add(item,"div","","flex");
+          button(actions,enabled?"Tắt":"Bật",()=>confirmChange((enabled?"Tắt":"Bật")+" · "+host,
+            enabled?"Dừng kiểm tra và đóng sự cố HTTPS, SSL liên quan.":"Kiểm tra ngay, sau đó mỗi "+duration(minutes)+".",
+            "siteSave",{host,rev,minutes,enabled:!enabled},r=>keyFields(r,false)));
+          button(actions,"Cấu hình",()=>edit(row));
+          button(actions,"Gỡ",()=>confirmChange("Gỡ website",host+" · Nếu vẫn có trên Coolify, tên miền có thể xuất hiện lại. Chọn Tắt để giữ tùy chọn.",
+            "siteRemove",{host,rev},r=>keyFields(r,false)),"danger");
+        }
+      }
       async function fleetView() {
         const current=++seq, root=$(view);
         root.replaceChildren();
@@ -1441,6 +1513,7 @@
           if(d.hook) button(tools,"Tắt",()=>confirmChange("Tắt webhook","Coolify sẽ không gửi được sự kiện tới URL này.","stopHook",{},r=>keyFields(r,false)),"danger");
           add(hook,"p","Sự kiện Docker trực tiếp cần dịch vụ vps-guard-events trên máy chủ. Chỉ container có healthcheck mới báo trạng thái unhealthy hoặc healthy.");
           add(hook,"p","Bật cả sự kiện lỗi và thành công trong Coolify. Sau khi gửi thử, chọn Làm mới để kiểm tra lịch sử.");
+          websites(root,d.sites);
           const open=d.incidents.filter(x=>!x[3]);
           const [list]=block(root,d.openApps+" sự cố đang mở");
           if (d.openApps>open.length) add(list,"p","Đang hiện 356 sự cố mới nhất. Đóng các sự cố đã xử lý để xem thêm.");

@@ -1,5 +1,6 @@
 import location
 import fleet
+import sites
 import admin
 import passkeys
 import sqlite3
@@ -591,6 +592,8 @@ class Web(http.server.BaseHTTPRequestHandler):
                     if not fleet.hook_ok(token):
                         raise PermissionError()
                     accepted = fleet.receive(data, note)
+                    if accepted:
+                        sites.webhook(data)
                 return self.reply({"accepted": accepted})
             if postmethod and p == "/ingest":
                 n = fleet.authenticate(auth, keys)
@@ -704,9 +707,13 @@ class Web(http.server.BaseHTTPRequestHandler):
                         result["versions"] = dict(common.db.execute("select n,v from versions"))
                         result["hubVersion"] = common.VERSION
                         result["geoVersion"] = location.signature()
-                        result["options"] = {"sites": bool(env.get("VG_SITES")), "backup":env.get("VG_AUTO_BACKUP")=="1"}
+                        result["options"] = {"sites": bool(common.db.execute("select 1 from sites where enabled=1").fetchone()), "backup":env.get("VG_AUTO_BACKUP")=="1"}
                         result["queue"] = dict(common.db.execute("select priority,count(*) from queue group by priority"))
                         result["lost"] = int(get("dropped","0"))
+                        if data.get("apps",True):
+                            result["sites"] = sites.summary()
+                    elif data["action"] in sites.ACTIONS:
+                        result = sites.change(data,sid,PASSWORD)
                     elif data["action"] in fleet.ACTIONS:
                         result = fleet.change(data, sid, PASSWORD, keys, note)
                     elif data["action"] == "revokePasskey":
@@ -829,9 +836,12 @@ def run():
     if env.get("VG_AUTO_BACKUP") == "1":
         import archive_db
         start(lambda: archive_db.periodic(note))
-    if env.get("VG_SITES"):
-        import checks
-        start(lambda: checks.websites(env["VG_SITES"], note))
+    sites.init(note)
+    start(lambda: sites.monitor(note))
+    if sites.configured():
+        start(sites.sync_loop)
+        with lock, common.db:
+            sites.request_sync(True)
     start(lambda: sendloop(deliver))
     print("Hub listening on 9187", flush=True)
     BoundedServer(("0.0.0.0", 9187), Web).serve_forever()
