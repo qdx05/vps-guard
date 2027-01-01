@@ -1,0 +1,23 @@
+[Unit]
+Description=VPS Guard local container event stream
+After=docker.service
+Wants=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/docker events --filter type=container --filter event=die --filter event=oom --filter event=health_status --filter event=restart --format "VGDOCKER|{{.Action}}|{{.Actor.Attributes.name}}|{{.Actor.ID}}|{{index .Actor.Attributes \"exitCode\"}}"
+Restart=always
+RestartSec=15
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=yes
+ProtectHome=true
+ProtectSystem=strict
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX
+Environment=DOCKER_CONFIG=/run/vps-guard-events
+RuntimeDirectory=vps-guard-events
+
+[Install]
+WantedBy=multi-user.target

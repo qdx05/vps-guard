@@ -522,7 +522,7 @@ class TestGuard(unittest.TestCase):
                            "Authorization": "private"}, None)
         with common.db:
             common.queue(dict(n="dev-vm", id="a"*32, t=1, ip="", info="", k="ban"))
-        with patch.object(common.time, "sleep", side_effect=InterruptedError):
+        with patch.object(common.urgent_wake, "wait", side_effect=InterruptedError):
             with self.assertRaises(InterruptedError):
                 common.sendloop(lambda e: (_ for _ in ()).throw(error))
         self.assertEqual(len(self.pending()), 1)
@@ -577,7 +577,7 @@ class TestGuard(unittest.TestCase):
                 self.assertEqual(diagnostics.check("doctor"), 0)
             probe = {"n": agent.NODE, "probe": True}
             self.assertEqual(json.loads(agent.ingest(probe)), {"ready": True})
-            self.assertTrue(post.call_args.args[2]["User-Agent"].startswith("VPS-Guard-Agent/3.2.0"))
+            self.assertTrue(post.call_args.args[2]["User-Agent"].startswith("VPS-Guard-Agent/3.3.0"))
             for key, reason in [("other", "auth"), (hub.keys["quynhdx"], "node")]:
                 with patch.object(agent, "KEY", key):
                     with self.assertRaises(HTTPError) as error:

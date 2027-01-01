@@ -60,9 +60,10 @@ def change(data, sid, password, keys, note):
     elif action == "resolve":
         now = int(time.time())
         row = common.db.execute("update incidents set ended=?,manual=1 where id=? and ended is null "
-                                "returning label,started", (now, data["id"])).fetchone()
+                                "returning label,started,ref", (now, data["id"])).fetchone()
         if not row:
             raise ValueError()
+        common.db.execute("delete from hook_seen where ref=?", (row[2],))
         msg = f"Đóng thủ công · {row[0]} · {now-row[1]} giây"
     else:
         name = data["node"]

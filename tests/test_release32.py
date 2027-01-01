@@ -71,7 +71,7 @@ class ReleaseTests(unittest.TestCase):
             out = []
             while item := common.next_delivery():
                 common.flush_item(item, out.append)
-            self.assertEqual([m["text"] for m in out],["0\n\n1\n\n2","3","4"])
+            self.assertEqual([m["text"] for m in out],["3","0\n\n1\n\n2\n\n4"])
 
     def test_record_version(self):
         hub.remember_version("dev-vm", {"User-Agent": "VPS-Guard-Agent/3.2.0 (demo)"})

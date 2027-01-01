@@ -1,14 +1,47 @@
-# VPS Guard 3.2.0
+# VPS Guard 3.3.0
 
 Hub dùng image đầy đủ, Agent có image gọn riêng. Mặc định chỉ gửi sự kiện, không có heartbeat, không truy vấn Coolify định kỳ và không gắn Docker socket. Dashboard chỉ cập nhật khi mở hoặc thao tác. Có giao diện sáng và tối. Trên iPhone dùng Safari → Chia sẻ → Thêm vào Màn hình chính. Trang cần có mạng, không lưu bản sao ngoại tuyến của dữ liệu quản trị.
 
-## Nâng lên 3.2
+## Nâng lên 3.3
 
 1. Giữ nguyên /state, tên máy, khóa và tên miền. Cập nhật dịch vụ hub trên Oracle với `ghcr.io/qdx05/vps-guard:main`. Kiểm tra `python3 /opt/guard/run.py doctor` trong Terminal của Hub.
 2. Trong từng dịch vụ agent trên Oracle, quynhdx và dev-vm, thay riêng dòng image bằng `image: ghcr.io/qdx05/vps-guard:agent`. Không đổi VG_NODE hoặc VG_KEY. Pull và triển khai. Agent cũ vẫn dùng được. Với bản ghim, dùng tag `sha-<commit>` cho Hub và `agent-sha-<commit>` cho Agent.
 3. Chạy doctor trên từng Agent. Mục VPS hiển thị phiên bản do Agent khai báo trong lần gửi sự kiện gần nhất. Yêu cầu doctor không tạo sự kiện. Bản mới chỉ hiện sau khi Hub nhận sự kiện, không dùng phiên bản này để xác thực.
 4. Mở Nhật ký → Quốc gia truy cập. Chọn Nghi dò SSH để xem 5 quốc gia nhiều sự kiện nhất và danh sách đầy đủ. Bộ lọc quốc gia áp dụng cho nhật ký và CSV, không đổi tổng số thẻ ở Tổng quan. Chỉ thống kê khi mở bảng. Các địa chỉ không xác định quốc gia không đóng góp vào bảng xếp hạng.
 5. Sau khi ghép Telegram, Hub lấy quốc gia đầu tiên xác định được từ đăng nhập SSH ngoài danh sách tin cậy làm mốc cho từng máy. Đăng nhập tiếp theo từ quốc gia chưa thấy trong 30 ngày được đánh dấu nếu có mốc còn hạn. Không suy đoán từ IP nội bộ, không dùng lịch sử trước khi nâng cấp. Hub gom tối đa 10 thông báo quét và chặn đang chờ cùng người nhận, không chờ gom và không gom đăng nhập.
+
+## Theo dõi VPS và ứng dụng
+
+Nâng Hub trước rồi nâng Agent. Hub cũ chưa hiểu sự kiện mới. Giữ nguyên khóa, tên máy và volume. Không bắt buộc thêm biến môi trường.
+
+- Agent tự đọc journal Linux để báo một số lỗi OOM, I/O, hệ thống tệp và dịch vụ systemd. Kiểm tra log có `System journal OK`. Chỉ các mẫu lỗi nhận diện được trong journal mà Agent có quyền đọc mới tạo cảnh báo.
+- Để nhận cảnh báo CPU, RAM, đĩa, thêm `VG_LIMITS=90,90,85` vào môi trường từng Agent. Đo cục bộ mỗi phút. Để trống nếu chỉ dùng sự kiện. Hub có tùy chọn kiểm tra HTTPS bằng VG_SITES mô tả bên dưới.
+- Sau khi ghép Telegram, SSH ngoài danh sách tin cậy có thêm dấu hiệu IP, ASN, quốc gia, fingerprint mới so với lịch sử gần đây hoặc đăng nhập sau nhiều lần thất bại. Đây là lý do để kiểm tra thêm. Hàng đợi ưu tiên đăng nhập và sự cố trước tin quét. Khi đủ 5.000 bản ghi có thể mất tin.
+- Để theo dõi thay đổi authorized_keys, chỉ gắn riêng tệp cần theo dõi dạng chỉ đọc vào /keys/tên-máy. Agent UID 65532 cần quyền đọc. Không gắn cả thư mục .ssh. Khi tệp bị thay bằng inode mới, tạo lại Agent để nhận mount mới.
+- Bản đồ và thống kê IP, ASN sử dụng dữ liệu cục bộ. Lần đầu có thể lâu hơn để tạo bộ nhớ đệm. Biên giới giản lược từ Natural Earth qua world-atlas 2.0.2, giấy phép trong src/world.json. Vị trí IP chỉ là ước lượng.
+
+### Theo dõi Docker trên từng VPS
+
+Có thể dùng webhook Coolify cho các sự kiện Coolify hỗ trợ. Nếu cần theo dõi trực tiếp Docker, cài dịch vụ dưới đây trên từng máy Ubuntu dùng Docker hệ thống. Khi dùng cả hai nguồn có thể thấy hai thông báo cho cùng một sự cố.
+
+Từ thư mục mã nguồn trên máy chủ, kiểm tra nội dung extras/vps-guard-events.service và đường dẫn /usr/bin/docker. Chạy ngoài container.
+
+```bash
+sudo install -m 0644 extras/vps-guard-events.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now vps-guard-events.service
+sudo systemctl status vps-guard-events.service --no-pager
+sudo journalctl -u vps-guard-events.service -n 10 --no-pager
+```
+
+Dịch vụ chạy với quyền root trên host để đọc luồng docker events, ghi hành động, tên, ID và mã thoát vào journal. Agent không cần Docker socket. Khi chưa có sự kiện, journal có thể chưa có dòng VGDOCKER. Kiểm tra sau lần triển khai ứng dụng tiếp theo. Gỡ bằng cách chạy `sudo systemctl disable --now vps-guard-events.service`, xóa đúng tệp unit vừa cài rồi chạy `sudo systemctl daemon-reload`.
+
+Agent báo thoát khác 0, OOM, restart và unhealthy. Trạng thái healthy sau lỗi giúp đóng sự cố. Cần có HEALTHCHECK phù hợp để Docker phát trạng thái sức khỏe. Triển khai có chủ đích cũng có thể tạo sự kiện. Có thể bỏ lỡ sự kiện khi dịch vụ đọc Docker ngừng chạy. VPS mất mạng, tắt hẳn hoặc ứng dụng treo im lặng cần phép kiểm tra từ bên ngoài để phát hiện.
+
+### Tùy chọn lưu trữ Hub
+
+- `VG_AUTO_BACKUP=1` bật sao lưu khi khởi động rồi mỗi 24 giờ, tối đa một bản mỗi ngày UTC. Giữ ba tệp /state/auto-YYYYMMDD.sqlite mới nhất. Mặc định tắt. Bản này chứa bí mật và nằm trên cùng ổ đĩa. Lưu riêng bản mã hóa ngoài VPS. Khi khôi phục, chép bản đã chọn vào thư mục mới với tên guard-backup.sqlite rồi làm theo hướng dẫn bên dưới.
+- `VG_RETENTION_DAYS` đặt thời hạn nhật ký cảnh báo từ 1 đến 30 ngày, mặc định 30. Sự kiện đến muộn quá hạn sẽ bị bỏ qua. Không áp dụng cho mọi bảng hay bản sao lưu.
 
 ## Sao lưu và chuyển Hub
 
@@ -84,7 +117,7 @@ Nâng Hub Oracle trước, sau đó kéo cùng phiên bản cho các Agent. Gi�
 - GET hoặc HEAD /health trả HTTP 200 khi Hub phản hồi. GET hoặc HEAD /ready kiểm tra thêm khả năng đọc bảng queue và alerts của SQLite. HTTP 503 khi không đọc được hoặc không lấy được khóa trong 250 ms. Hai đường dẫn chỉ trả trạng thái chung. Không xác nhận trạng thái từng Agent, khả năng ghi đĩa hoặc kết nối Telegram.
 - Trong Terminal container chạy `python3 /opt/guard/run.py queue` để xem số bản ghi đang chờ, cách ly và đã loại khi đầy. Không gửi yêu cầu mạng.
 - Chạy `python3 /opt/guard/run.py doctor` để xem các số liệu trên và kiểm tra thêm. Trên Hub, lệnh gọi /ready qua localhost. Trên Agent, lệnh kiểm tra quyền đọc file journal và Fail2ban, rồi gửi một yêu cầu xác thực tới POST /ingest. Hub 2.1 kiểm tra khóa, tên máy và SQLite, không ghi sự kiện hoặc gửi Telegram. Hub 2.0 chưa hỗ trợ yêu cầu thử này. Mã thoát 0 khi đạt và 1 khi có lỗi. Kiểm tra thành công không xóa bản ghi bị cách ly.
-- Agent khai báo User-Agent VPS-Guard-Agent/3.2.0 kèm URL dự án. Với HTTP 403, Hub:auth nghĩa là Hub không nhận được khóa hợp lệ, Hub:node nghĩa là tên máy không khớp khóa. Với source unconfirmed, đối chiếu CF-Ray trong Cloudflare Security Events nếu có. Có Ray ID chưa khẳng định Cloudflare chặn. User-Agent chỉ để định danh ứng dụng, không dùng làm bằng chứng xác thực.
+- Agent khai báo User-Agent VPS-Guard-Agent/3.3.0 kèm URL dự án. Với HTTP 403, Hub:auth nghĩa là Hub không nhận được khóa hợp lệ, Hub:node nghĩa là tên máy không khớp khóa. Với source unconfirmed, đối chiếu CF-Ray trong Cloudflare Security Events nếu có. Có Ray ID chưa khẳng định Cloudflare chặn. User-Agent chỉ để định danh ứng dụng, không dùng làm bằng chứng xác thực.
 - Agent chuyển bản ghi sai tên máy, sai định dạng sự kiện hoặc JSON hỏng sang bảng quarantine trong cùng giao dịch SQLite trước khi gửi bản ghi kế tiếp. Không tự sửa nguồn gốc, không gửi lại hay tự xóa các bản ghi này. Giữ thư mục dữ liệu riêng cho từng máy. Khi có bản ghi bị cách ly, đối chiếu cấu hình và lịch sử triển khai. Các lỗi HTTP vẫn giữ nguyên bản ghi để thử lại. Khi hàng chờ vượt 5.000 mục, giới hạn cũ vẫn áp dụng.
 
 ## Nâng cấp từ bản đang chạy

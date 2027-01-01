@@ -667,6 +667,17 @@
       #geoPanel p {color:var(--muted);margin-top:8px}
       #country {max-width:100%}
       #topCountries button {white-space:normal;overflow-wrap:anywhere}
+      .world {display:block;width:100%;height:auto;max-height:350px;margin:12px 0;background:var(--bg);border-radius:12px}
+      .world path {stroke:var(--panel);stroke-width:1}
+      .world path[data-hits] {cursor:pointer}
+      .world path[data-hits]:hover {fill:#ef9c48}
+      .ranks {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:14px}
+      .ranks > div {padding:12px;background:var(--bg);border-radius:12px;min-width:0}
+      .ranks p {overflow-wrap:anywhere}
+      .severity {display:block;font-size:11px;margin-top:4px;color:var(--muted)}
+      .critical {color:#ff958e}
+      .light .critical {color:#aa251b}
+      #filters {flex-wrap:wrap}
     </style>
   </head>
   <body>
@@ -765,7 +776,10 @@
             <p>Thống kê theo bộ lọc nhật ký, chỉ tính sự kiện xác định được quốc gia. Chọn “Nghi dò SSH” để xem nguồn quét.</p>
             <div class="flex"><select id="country" aria-label="Lọc quốc gia"><option value="">Mọi quốc gia</option></select>
             <small id="geoCount" role="status"></small></div>
+            <div id="map"></div>
+            <small>Bản đồ ước tính · Natural Earth / world-atlas · Màu đậm hơn biểu thị nhiều sự kiện hơn</small>
             <div id="topCountries" class="flex"></div>
+            <div id="ranks" class="ranks"></div>
           </details>
           <form id="filters" class="flex">
             <input
@@ -776,6 +790,10 @@
               placeholder="Tìm IP, tài khoản, fingerprint…"
             /><select id="kind" aria-label="Sự kiện">
               <option value="">Mọi sự kiện</option>
+            </select>
+            <select id="level" aria-label="Mức độ">
+              <option value="">Mọi mức độ</option><option value="critical">Khẩn cấp</option>
+              <option value="high">Cao</option><option value="medium">Trung bình</option><option value="low">Thấp</option>
             </select>
             <select id="status" aria-label="Xử lý">
               <option value="">Mọi trạng thái</option>
@@ -1026,6 +1044,7 @@
         $("filters").reset();
         $("geoPanel").open=false;
         $("topCountries").replaceChildren();
+        $("ranks").replaceChildren(); $("map").replaceChildren();
         $("country").options.length=1;
         $("geoCount").textContent="";
         $("pwd").focus();
@@ -1210,6 +1229,8 @@
           "Thời gian (VN)": fmt(t, true),
           "Máy chủ": n,
           Loại: d.labels[k],
+          "Mức độ": severity[d.levels[k]],
+          ...(d.signals[id]?{"Dấu hiệu":d.signals[id]}:{}),
           "IP nguồn": ip,
           ...(ip ? {"Khu vực ước tính": d.regions?.[ip]} : {}),
           "Nội dung": info,
@@ -1237,7 +1258,7 @@
           button(controls, "Lọc theo IP", () => {
             modal.close();
             query = $("q").value = ip;
-            $("kind").value = $("status").value = "";
+            $("kind").value = $("status").value = $("level").value = "";
             navigate("log");
           });
         if (k === "login" && /^[\w.-]+ · publickey SHA256:[A-Za-z0-9+/]{43}=?$/.test(info)) {
@@ -1349,6 +1370,10 @@
           $("scope").textContent="Theo sự kiện · Cập nhật "+fmt(Date.now()/1000,true)+" (VN)";
           if (view==="fleet") {
             $("scope").textContent="Hub "+d.hubVersion+" · "+$("scope").textContent;
+            const [state]=block(root,"Trạng thái Hub");
+            add(state,"p","Telegram · "+(d.queue[2]||0)+" khẩn · "+(d.queue[1]||0)+" thường · "+(d.queue[0]||0)+" quét/chặn · "+d.lost+" tin đã loại");
+            add(state,"small","GeoIP v4 / v6 / ASN · "+d.geoVersion.split("/").map(x=>x==="-"?"Thiếu":new Date(Number(x)*1000).toISOString().slice(0,10)).join(" / "));
+            add(state,"small","Kiểm tra HTTPS "+(d.options.sites?"đã cấu hình":"tắt")+" · Sao lưu tự động "+(d.options.backup?"đã cấu hình":"tắt"));
             const [list,tools]=block(root,d.hosts.filter(r=>r[3]).length+" VPS được phép gửi");
             button(tools,"Làm mới",fleetView);
             button(tools,"Thêm VPS",()=>provision("addNode"),"primary");
@@ -1364,6 +1389,13 @@
               add(info,"small",(desc?desc+" · ":"")+fmt(t));
               add(info,"small",d.versions?.[node]?"Agent "+d.versions[node]:"Chưa nhận phiên bản");
               const tools=add(row,"div","","flex");
+              button(tools,"Chi tiết",()=>{
+                show(node);
+                add(box,"p",desc||"Máy chủ VPS");
+                add(box,"small","Agent "+(d.versions[node]||"chưa rõ")+" · Sự kiện gần nhất "+fmt(t,true));
+                for (const [label,kind] of [["Tất cả sự kiện",""],["Đăng nhập lạ","login"],["Sự cố hệ thống","system"],["Sự kiện Docker","container"],["Tài nguyên vượt ngưỡng","resource"]])
+                  button(box,label,()=>{modal.close();$("filters").reset();$("country").value="";query="";$("host").value=node;$("kind").value=kind;navigate("log");});
+              });
               button(tools,"Nhật ký",()=>{$("host").value=node; navigate("log");});
               button(tools,on?"Đổi khóa":"Cấp lại",()=>provision("rotateNode",node));
               if(on) button(tools,"Thu hồi",()=>confirmChange("Thu hồi · "+node,
@@ -1382,6 +1414,7 @@
               fleetView();
             }),"primary");
           if(d.hook) button(tools,"Tắt",()=>confirmChange("Tắt webhook","Coolify sẽ không gửi được sự kiện tới URL này.","stopHook",{},r=>keyFields(r,false)),"danger");
+          add(hook,"p","Sự kiện Docker trực tiếp cần dịch vụ vps-guard-events trên máy chủ. Chỉ container có healthcheck mới báo trạng thái unhealthy hoặc healthy.");
           add(hook,"p","Bật cả sự kiện lỗi và thành công trong Coolify. Sau khi gửi thử, chọn Làm mới để kiểm tra lịch sử.");
           const open=d.incidents.filter(x=>!x[3]);
           const [list]=block(root,d.openApps+" sự cố đang mở");
@@ -1408,6 +1441,33 @@
           }
         } catch(e) {issue(e);}
       }
+      const severity={critical:"Khẩn cấp",high:"Cao",medium:"Trung bình",low:"Thấp"};
+      let atlas;
+      async function drawMap(rows) {
+        const current=seq;
+        try {
+          atlas ||= (await (await fetch("/world.json")).json()).paths;
+          if(current!==seq || !$("geoPanel").open) return;
+          const ns="http://www.w3.org/2000/svg", map=document.createElementNS(ns,"svg");
+          map.setAttribute("viewBox","0 0 1000 835");map.setAttribute("preserveAspectRatio","none");
+          map.setAttribute("class","world");map.style.aspectRatio="2.2";map.setAttribute("aria-label","Bản đồ sự kiện theo quốc gia");
+          const counts=new Map(rows.map(([cc,name,hits])=>[cc,{name,hits}]));
+          for(const [cc,path] of Object.entries(atlas)){
+            const shape=document.createElementNS(ns,"path"), data=counts.get(cc);
+            shape.setAttribute("d",path);shape.setAttribute("fill-rule","evenodd");
+            shape.setAttribute("fill",data?"var(--mint)":"var(--line)");
+            if(data){
+              shape.dataset.hits=data.hits;
+              shape.setAttribute("fill-opacity",String(.3+.7*Math.log1p(data.hits)/Math.log1p(rows[0][2])));
+              const title=document.createElementNS(ns,"title");
+              title.textContent=data.name+" · "+data.hits;shape.append(title);
+              shape.onclick=()=>{$("country").value=cc;load();};
+            }
+            map.append(shape);
+          }
+          $("map").replaceChildren(map);
+        } catch {if(current===seq) $("map").textContent="Không tải được bản đồ.";}
+      }
       function renderCountries(rows) {
         const dropdown=$("country"), choice=dropdown.value, top=$("topCountries");
         top.replaceChildren();
@@ -1431,7 +1491,15 @@
       };
       $("country").onchange=()=>load();
       function render(d) {
-        if(d.countries) renderCountries(d.countries);
+        if(d.countries) {
+          renderCountries(d.countries);drawMap(d.countries);
+          $("ranks").replaceChildren();
+          for(const [label,rows] of [["IP nhiều sự kiện nhất",d.topIps],["Mạng nhiều sự kiện nhất",d.topAsn]]){
+            const group=add($("ranks"),"div");add(group,"b",label);
+            if(!rows.length) add(group,"p","Chưa có dữ liệu");
+            for(const [name,hits] of rows) add(group,"p",name+" · "+hits);
+          }
+        }
         countApps(d.openApps);
         hosts(Object.keys(d.nodes));
         const h = +$("period").value,
@@ -1462,7 +1530,7 @@
             "",
             () => {
               $("kind").value = k;
-              query = $("q").value = $("status").value = "";
+              query = $("q").value = $("status").value = $("level").value = "";
               load();
             },
             "card" + (k === $("kind").value ? " active" : ""),
@@ -1520,7 +1588,8 @@
             k === "login" ? "SSH ngoài danh sách" : d.labels[k],
             "tag",
           );
-          tag.style.setProperty("--tone", color[k]);
+          tag.style.setProperty("--tone", color[k]||"#ffbc77");
+          add(tag.parentElement,"small",severity[d.levels[k]]+(d.signals[d.ids[i]]?" · "+d.signals[d.ids[i]]:""),"severity "+d.levels[k]);
           const source = add(tr, "td", ip || "—");
           if (ip && d.regions?.[ip]) add(source, "small", d.regions[ip], "region");
           button(add(tr, "td"), d.reviewed[i] ? "✓ Đã xem" : "Chi tiết", () => details(i, d));
@@ -1541,6 +1610,7 @@
           q: query,
           kind: $("kind").value,
           status: $("status").value,
+          level: $("level").value,
           page: p,
           until: p ? end : 0,
         });
@@ -1568,10 +1638,10 @@
       };
       $("reset").onclick = () => {
         $("country").value="";
-        query = $("q").value = $("kind").value = $("status").value = "";
+        query = $("q").value = $("kind").value = $("status").value = $("level").value = "";
         load();
       };
-      for (const k of ["kind", "status", "host", "period"])
+      for (const k of ["kind", "level", "status", "host", "period"])
         $(k).onchange = () => {
           query = $("q").value.trim();
           load();
@@ -1579,7 +1649,7 @@
       $("refresh").onclick = () => load();
       $("findLogin").onclick = () => {
         $("country").value="";
-        query = $("q").value = $("status").value = "";
+        query = $("q").value = $("status").value = $("level").value = "";
         $("kind").value = "login";
         $("host").value = "";
         $("period").value = "720";
@@ -1604,7 +1674,7 @@
               .replaceAll('"', '""') +
             '"';
           const lines = [
-            ["Giờ VN", "VPS", "Loại", "IP", "Khu vực ước tính (DB-IP)", "Chi tiết", "Đã xem"],
+            ["Giờ VN", "VPS", "Loại", "IP", "Khu vực ước tính (DB-IP)", "Chi tiết", "Mức độ", "Dấu hiệu", "Đã xem"],
             ...d.items.map(([t, n, k, ip, s], i) => [
               fmt(t, true),
               n,
@@ -1612,6 +1682,7 @@
               ip,
               d.regions?.[ip] || "",
               s,
+              severity[d.levels[k]], d.signals[d.ids[i]]||"",
               d.reviewed[i] ? "Có" : "Chưa",
             ]),
           ];

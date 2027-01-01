@@ -15,6 +15,8 @@ services:
       VG_LOCAL: ${VG_LOCAL}
       VG_QDX: ${VG_QDX}
       VG_DEV: ${VG_DEV}
+      VG_AUTO_BACKUP: "${VG_AUTO_BACKUP:-0}"
+      VG_RETENTION_DAYS: "${VG_RETENTION_DAYS:-30}"
       VG_SITES: "${VG_SITES:-}"
       VG_DOMAIN: ${VG_DOMAIN}
     expose: ["9187"]

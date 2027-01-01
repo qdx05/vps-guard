@@ -7,3 +7,4 @@ src/**/__pycache__
 !src/favicon.svg
 !src/apple-touch-icon.png
 !requirements.txt
+!src/world.json

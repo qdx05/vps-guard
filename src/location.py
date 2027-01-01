@@ -116,3 +116,12 @@ def network(address):
 def region(ip):
     label, _, addr = lookup(ip)
     return " · ".join(filter(None, (label, network(addr))))
+
+
+@lru_cache(maxsize=1)
+def signature():
+    versions = []
+    for key in FILES:
+        db, _ = open_file(key)
+        versions.append(str(db.metadata().build_epoch) if db else "-")
+    return "/".join(versions)

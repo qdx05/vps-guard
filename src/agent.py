@@ -77,7 +77,7 @@ def record(k, ip="", info="", t=None):
         common.db.execute("delete from fail where ip=?", (ip,))
         k = "scan"
         info = f"{LIMIT} dòng lỗi trong {WINDOW} giờ"
-    if k in ("scan", "ban", "health", "file"):
+    if k in ("scan", "ban", "health", "file", "system"):
         tag = k + ip + ("" if ip else info)
         ttl = SPAN if k == "scan" else (60 if k == "file" else 3600)
         if common.db.execute(
@@ -85,7 +85,15 @@ def record(k, ip="", info="", t=None):
         ).fetchone():
             return
         common.db.execute("insert or replace into cooldown values(?,?)", (tag, t))
-    queue(dict(id=secrets.token_hex(16), n=NODE, t=t, k=k, ip=ip, info=info[:240]))
+    alert = dict(id=secrets.token_hex(16), n=NODE, t=t, k=k, ip=ip, info=info[:240])
+    if k == "login":
+        scanned = common.db.execute("select 1 from cooldown where k=? and t between ? and ?",
+                                    ("scan"+ip, t-SPAN, t)).fetchone()
+        attempts = common.db.execute("select count(*) from fail where ip=? and t between ? and ?",
+                                     (ip, t-600, t)).fetchone()[0]
+        if scanned or attempts >= 3:
+            alert["recent_fail"] = True
+    queue(alert)
 
 
 def ssh(s, t, emit=event):
@@ -137,7 +145,45 @@ def process_batch(rows):
         put("cur", rows[-1][2])
 
 
-def journal(folder):
+def system_message(message):
+    # Keep raw journal lines, arguments and paths off the network.
+    if re.search(r"Out of memory: Killed process|oom-kill:|Memory cgroup out of memory", message, re.I):
+        return "Linux dừng tiến trình vì thiếu bộ nhớ (OOM)"
+    if re.search(r"(?:Buffer )?I/O error, dev |EXT4-fs error|XFS .*Corruption detected", message, re.I):
+        return "Lỗi I/O hoặc hệ thống tệp"
+    m = re.match(r"([A-Za-z0-9_.@-]{1,100}\.service): (?:Failed with result|Start request repeated too quickly|Main process exited, code=(?:killed|dumped))", message)
+    if m:
+        return "Dịch vụ gặp lỗi · " + m[1]
+
+
+def container_event(message, timestamp):
+    parts = message.split("|")
+    if len(parts) != 5 or parts[0] != "VGDOCKER":
+        return
+    _, action, name, ident, code = parts
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}", name) or not re.fullmatch("[a-f0-9]{64}", ident):
+        return
+    key = "container:" + name
+    old = common.db.execute("select t from cooldown where k=?", (key,)).fetchone()
+    if action == "health_status: healthy":
+        if not old:
+            return
+        common.db.execute("delete from cooldown where k=?", (key,))
+        reason = "healthy"
+    elif action == "restart":
+        reason = "restart"
+    elif action in ("health_status: unhealthy", "oom") or (
+            action == "die" and code.isdigit() and 0 < int(code) < 256):
+        if old and old[0] >= timestamp - 60:
+            return
+        common.db.execute("insert or replace into cooldown values(?,?)", (key,timestamp))
+        reason = ("exit-" + code) if action == "die" else action.split()[-1]
+    else:
+        return
+    record("container", info=name + " · " + reason, t=timestamp)
+
+
+def journal(folder, system=False):
     lib = c.CDLL("libsystemd.so.0")
     libc = c.CDLL(None)
     libc.free.restype = None
@@ -150,10 +196,17 @@ def journal(folder):
 
     ck(lib.sd_journal_open_directory(c.byref(j), os.fsencode(folder), 0))
     try:
-        for name in (b"sshd", b"sshd-session", b"sshd-auth"):
-            ck(lib.sd_journal_add_match(j, b"_COMM=" + name, c.c_size_t(0)))
+        if system:
+            ck(lib.sd_journal_add_match(j, b"_TRANSPORT=kernel", c.c_size_t(0)))
+            ck(lib.sd_journal_add_disjunction(j))
+            ck(lib.sd_journal_add_match(j, b"_PID=1", c.c_size_t(0)))
+            ck(lib.sd_journal_add_disjunction(j))
+            ck(lib.sd_journal_add_match(j, b"_SYSTEMD_UNIT=vps-guard-events.service", c.c_size_t(0)))
+        else:
+            for name in (b"sshd", b"sshd-session", b"sshd-auth"):
+                ck(lib.sd_journal_add_match(j, b"_COMM=" + name, c.c_size_t(0)))
         with lock:
-            prev = get("cur")
+            prev = get("system_cur" if system else "cur")
         if prev and lib.sd_journal_seek_cursor(j, prev.encode()) >= 0:
             if (
                 ck(lib.sd_journal_next(j))
@@ -163,7 +216,21 @@ def journal(folder):
         else:
             ck(lib.sd_journal_seek_tail(j))
             ck(lib.sd_journal_previous(j))
-        print("SSH journal OK", NODE, flush=True)
+        def commit(rows):
+            if not system:
+                return process_batch(rows)
+            if rows:
+                with lock, common.db:
+                    clean()
+                    for msg, timestamp, _ in rows:
+                        if msg and msg.startswith("VGDOCKER|"):
+                            container_event(msg,timestamp)
+                            continue
+                        detail = system_message(msg or "")
+                        if detail:
+                            record("system", info=detail, t=timestamp)
+                    put("system_cur", rows[-1][2])
+        print("System journal OK" if system else "SSH journal OK", NODE, flush=True)
         while True:
             rows = []
             while ck(lib.sd_journal_next(j)):
@@ -186,9 +253,9 @@ def journal(folder):
                 finally:
                     libc.free(cur)
                 if len(rows) >= 64:
-                    process_batch(rows)
+                    commit(rows)
                     rows.clear()
-            process_batch(rows)
+            commit(rows)
             ck(lib.sd_journal_wait(j, c.c_uint64(2**64 - 1)))
     finally:
         lib.sd_journal_close(j)
@@ -298,7 +365,7 @@ def filewatch(p):
                         + path.basename(p),
                     )
                     return
-                h = hashlib.sha256(f.read(1048576)).hexdigest()
+                h = hashlib.file_digest(f, "sha256").hexdigest()
         except OSError:
             event("health", info="Không đọc được " + path.basename(p))
             h = "missing"
@@ -328,4 +395,5 @@ def run():
         raise RuntimeError(
             "Journal missing or unreadable. Check /var/log/journal & journal group"
         )
+    start(lambda: journal(folder, True))
     journal(folder)

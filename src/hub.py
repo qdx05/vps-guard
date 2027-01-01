@@ -21,6 +21,7 @@ from common import clean, env, get, lock, post, put, queue, sendloop, stamp, sta
 
 PAGE = Path(__file__).with_name("dash.html").read_bytes()
 ICONS = {
+    "/world.json": ("application/json", Path(__file__).with_name("world.json").read_bytes()),
     "/manifest.webmanifest": ("application/manifest+json", json.dumps({
         "name": "VPS Guard", "short_name": "VPS Guard", "start_url": "/", "display": "standalone",
         "theme_color": "#101d30", "background_color": "#0b1019",
@@ -70,6 +71,8 @@ LABEL = {
     "ban": "Fail2ban chặn",
     "file": "Thay đổi tệp",
     "health": "Lỗi giám sát",
+    "system": "Sự cố hệ thống",
+    "container": "Sự kiện Docker",
     "docker": "Container mới",
     "resource": "Tài nguyên vượt ngưỡng",
     "normal": "Tài nguyên phục hồi",
@@ -115,10 +118,10 @@ def deliver(msg):
     )
 
 
-def note(s, noise=False):
+def note(s, noise=False, urgent=False):
     chat = get("chat")
     if chat:
-        queue(dict(chat=chat, text=s, noise=noise))
+        queue(dict(chat=chat, text=s, noise=noise, urgent=urgent or s.startswith("🔴")))
 
 
 def new_country(node, ip, timestamp):
@@ -130,7 +133,40 @@ def new_country(node, ip, timestamp):
     known = dict(db.execute("select cc,last from login_country where n=? and last>?", (node, cutoff)))
     db.execute("insert into login_country values(?,?,?) on conflict(n,cc) do update "
                "set last=max(excluded.last,login_country.last)", (node, cc, timestamp))
-    return bool(known) and cc not in known and timestamp >= max(known.values())
+    return bool(known) and cc not in known
+
+
+LEVELS = {"critical": ("login", "system"), "high": ("container", "health", "file", "resource"),
+          "medium": ("scan", "ban"), "low": ("trusted", "normal", "docker")}
+LEVEL = {k: name for name, keys in LEVELS.items() for k in keys}
+
+
+def login_signals(e):
+    n, ip, t = e["n"], e["ip"], e["t"]
+    labels = []
+    if e.get("recent_fail") is True:
+        labels.append("Đăng nhập sau nhiều lỗi SSH")
+    if new_country(n, ip, t):
+        labels.append("Quốc gia mới trong 30 ngày")
+    identity = admin.identity(ip, e["info"])
+    addr = location.lookup(ip)[2]
+    network = location.network(addr).split(" ")[0]
+    for feature, raw in (("IP", addr), ("ASN", network),
+                         ("Fingerprint", identity.split("@")[-1] if identity else "")):
+        if not raw:
+            continue
+        value = hashlib.sha256(raw.encode()).hexdigest()
+        cutoff = int(time.time()) - 2592000
+        db = common.db
+        known = db.execute("select 1 from seen_source where n=? and feature=? and last>? limit 1",
+                           (n,feature,cutoff)).fetchone()
+        previous = db.execute("select last from seen_source where n=? and feature=? and value=?",
+                              (n,feature,value)).fetchone()
+        if known and (not previous or previous[0] <= cutoff):
+            labels.append(feature + " mới")
+        db.execute("insert into seen_source values(?,?,?,?) on conflict(n,feature,value) do update "
+                   "set last=max(last,excluded.last)", (n,feature,value,t))
+    return labels
 
 
 def remember_version(node, headers):
@@ -144,7 +180,7 @@ def remember_version(node, headers):
 def save(e):
     if not common.valid_alert(e):
         return 400
-    if e["t"] < time.time() - 2592000 or e["t"] > time.time() + 300:
+    if e["t"] < time.time() - common.retention() or e["t"] > time.time() + 300:
         print("Ignored alert outside time window", e["n"], flush=True)
         return 200
     clean()
@@ -156,21 +192,33 @@ def save(e):
         (e["n"] + e["id"], e["t"], e["n"], kind, e["ip"], e["info"]),
     )
     if r.rowcount:
-        if not get("chat") or kind == "trusted" or e["n"] + ":" + kind in json.loads(get("muted", "[]")):
+        muted = e["n"] + ":" + kind in json.loads(get("muted", "[]"))
+        if kind == "container":
+            found = re.fullmatch(r"([a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}) · (oom|unhealthy|healthy|restart|exit-\d{1,3})", e["info"])
+            if found:
+                name, reason = found.groups()
+                state = {"healthy":"good", "restart":"notice"}.get(reason, "bad")
+                ref = "docker:" + e["n"] + ":" + name
+                fleet.signal(ref, e["n"]+" · "+name, reason, state, lambda msg: None if muted else note(msg, urgent=True))
+                return 200
+        if not get("chat") or kind == "trusted" or muted:
             return 200
-        fresh = kind == "login" and new_country(e["n"], e["ip"], e["t"])
+        signals = login_signals(e) if kind == "login" else []
+        if signals:
+            common.db.execute("insert or replace into signals values(?,?)",
+                              (e["n"] + e["id"], " · ".join(signals)))
         print("Alert", e["n"], e["k"], flush=True)
         note(
             "🛡 "
             + e["n"]
             + " · "
             + LABEL[e["k"]]
-            + (" · ⚠️ Quốc gia mới trong 30 ngày" if fresh else "")
+            + ("\n⚠️ " + " · ".join(signals) if signals else "")
             + "\n"
             + message_source(kind, e["ip"], e["info"])
             + "\n"
             + stamp(e["t"])
-            + " VN", noise=kind in ("scan", "ban")
+            + " VN", noise=kind in ("scan", "ban"), urgent=LEVEL[kind] == "critical"
         )
     return 200
 
@@ -194,8 +242,12 @@ def totals(sql, args):
     }
 
 
-def filters(sql, params, kind, search, status):
+def filters(sql, params, kind, search, status, level=""):
     args = list(params)
+    if level:
+        kinds = LEVELS[level]
+        sql += " and k in (" + ",".join("?" for _ in kinds) + ")"
+        args.extend(kinds)
     if kind:
         sql += " and k=?"
         args.append(kind)
@@ -207,10 +259,30 @@ def filters(sql, params, kind, search, status):
     return sql, args
 
 
-def geography(data, n, h, kind, search, page, status, export, country):
-    """Explicit analysis runs on a separate read connection, outside the ingest lock."""
+geo_lock = threading.Lock()
+
+
+def geo_fill(db):
+    # Compute only missing IPs. Never hold a write transaction during MMDB reads.
+    with geo_lock:
+        signature = location.signature()
+        with lock, common.db:
+            if get("geo_signature") != signature:
+                common.db.execute("delete from geo_cache")
+                put("geo_signature", signature)
+        missing = db.execute("select ip from hits where ip not in (select ip from geo_cache)")
+        while batch := missing.fetchmany(256):
+            rows = []
+            for ip, in batch:
+                _, code, addr = location.lookup(ip)
+                rows.append((ip,code,location.network(addr) if addr else ""))
+            with lock, common.db:
+                common.db.executemany("insert or ignore into geo_cache values(?,?,?)",rows)
+
+
+def geography(data, n, h, kind, search, page, status, export, country, level=""):
+    """Explicit analysis uses a separate connection outside the ingest lock."""
     from contextlib import closing
-    from collections import Counter
     if country and not re.fullmatch("[A-Z]{2}", country):
         raise ValueError()
     sql = " from alerts where t>? and t<=?"
@@ -218,32 +290,36 @@ def geography(data, n, h, kind, search, page, status, export, country):
     if n:
         sql += " and n=?"
         args.append(n)
-    sql, args = filters(sql, args, kind, search, status)
-    with closing(sqlite3.connect("file:alerts.sqlite?mode=ro", uri=True)) as db:
+    sql, args = filters(sql, args, kind, search, status, level)
+    with closing(sqlite3.connect("file:alerts.sqlite?mode=ro",uri=True)) as db:
         db.execute("pragma temp_store=memory")
+        db.execute("create temp table hits as select ip,count(*) as total" + sql +
+                   " and ip<>'' group by ip", args)
+        geo_fill(db)
         db.execute("begin")
-        counts = Counter()
+        grouped = " from hits cross join geo_cache using(ip) where "
+        data["countries"] = [[cc,location.country_name(cc),hits] for cc,hits in db.execute(
+            "select cc,sum(total)" + grouped + "cc<>'' group by cc order by 2 desc,1")]
+        extra, binds = (" and cc=?", [country]) if country else ("", [])
+        data["topIps"] = db.execute("select ip,total" + grouped + "1" + extra +
+                                    " order by 2 desc,1 limit 5", binds).fetchall()
+        data["topAsn"] = db.execute("select asn,sum(total)" + grouped + "asn<>''" + extra +
+                                    " group by asn order by 2 desc,1 limit 5", binds).fetchall()
         if country:
-            db.execute("create temp table selected(ip text primary key) without rowid")
-        for ip, hits in db.execute("select ip,count(*)" + sql + " and ip<>'' group by ip", args):
-            code = location.lookup(ip)[1]
-            if code:
-                counts[code] += hits
-                if code == country:
-                    db.execute("insert into selected values(?)", (ip,))
-        data["countries"] = [[c, location.country_name(c), count] for c,count in counts.most_common()]
+            sql += " and ip in (select ip from geo_cache where cc=?)"
+            args.append(country)
         if not country:
             return
         size = 1000 if export else 25
         rows = db.execute("select t,n,k,ip,info,id,id in (select id from reviewed)" + sql
-                          + " and ip in (select ip from selected) order by t desc,rowid desc limit ? offset ?",
+                          + " order by t desc,rowid desc limit ? offset ?",
                           [*args,size+1,page*size]).fetchall()
         data.update(ids=[r[5] for r in rows[:size]], reviewed=[bool(r[6]) for r in rows[:size]],
                     items=[r[:5] for r in rows[:size]], more=len(rows)>size)
 
 
 def snapshot(
-    n="", h=24, kind="", search="", page=0, until=None, status="", export=False
+    n="", h=24, kind="", search="", page=0, until=None, status="", export=False, level=""
 ):
     now = int(time.time())
     end = min(now, until or now)
@@ -259,7 +335,7 @@ def snapshot(
         [end, h * 150, *args],
     ):
         bins[23 - i] = total
-    sql, args = filters(sql, args, kind, search, status)
+    sql, args = filters(sql, args, kind, search, status, level)
     size = 1000 if export else 25
     rows = common.db.execute(
         "select t,n,k,ip,info,id,id in (select id from reviewed)"
@@ -276,7 +352,8 @@ def snapshot(
         items=[r[:5] for r in rows[:size]],
         more=len(rows) > size,
         end=end,
-        labels=LABEL,
+        labels=LABEL, levels=LEVEL, dropped=int(get("dropped","0")),
+        delivery=dict(common.db.execute("select priority,count(*) from queue group by priority")),
         stats={LABEL[k]: counts.get(k, 0) for k in LABEL},
         nodes=last_seen(),
         openApps=fleet.open_count(),
@@ -475,6 +552,11 @@ class Web(http.server.BaseHTTPRequestHandler):
                 self.send_header("Content-Type", mime)
                 self.send_header("Cache-Control", "public, max-age=86400")
                 self.send_header("X-Content-Type-Options", "nosniff")
+                if p == "/world.json":
+                    self.send_header("Vary","Accept-Encoding")
+                    if accepts_gzip(self.headers.get("Accept-Encoding","")):
+                        icon = gzip.compress(icon, compresslevel=1)
+                        self.send_header("Content-Encoding","gzip")
                 self.send_header("Content-Length", str(len(icon)))
                 self.end_headers()
                 if self.command != "HEAD":
@@ -607,6 +689,10 @@ class Web(http.server.BaseHTTPRequestHandler):
                         result = fleet.summary(last_seen(), data.get("apps", True))
                         result["versions"] = dict(common.db.execute("select n,v from versions"))
                         result["hubVersion"] = common.VERSION
+                        result["geoVersion"] = location.signature()
+                        result["options"] = {"sites": bool(env.get("VG_SITES")), "backup":env.get("VG_AUTO_BACKUP")=="1"}
+                        result["queue"] = dict(common.db.execute("select priority,count(*) from queue group by priority"))
+                        result["lost"] = int(get("dropped","0"))
                     elif data["action"] in fleet.ACTIONS:
                         result = fleet.change(data, sid, PASSWORD, keys, note)
                     elif data["action"] == "revokePasskey":
@@ -632,6 +718,9 @@ class Web(http.server.BaseHTTPRequestHandler):
                 search = q.get("q", [""])[0].strip()[:100]
                 page = max(0, min(100000, int(q.get("page", ["0"])[0])))
                 until = int(q.get("until", ["0"])[0])
+                level = q.get("level", [""])[0]
+                if level and level not in LEVELS:
+                    return self.reply({}, 400)
                 if (n and n not in fleet.names(keys)) or (kind and kind not in LABEL):
                     return self.reply({}, 400)
                 with lock:
@@ -643,12 +732,16 @@ class Web(http.server.BaseHTTPRequestHandler):
                         page,
                         until,
                         q.get("status", [""])[0],
-                        q.get("export", [""])[0] == "1",
+                        q.get("export", [""])[0] == "1", level,
                     )
                 if q.get("geo", [""])[0] == "1":
                     geography(d, n, h if h in (24,168,720) else 24, kind, search, page,
                               q.get("status", [""])[0], q.get("export", [""])[0] == "1",
-                              q.get("country", [""])[0])
+                              q.get("country", [""])[0], level)
+                with lock:
+                    d["signals"] = dict(common.db.execute(
+                        "select id,detail from signals where id in (select value from json_each(?))",
+                        (json.dumps(d["ids"]),)))
                 # Resolve only the returned page, outside the SQLite critical section.
                 d["regions"] = {ip: location.region(ip) for ip in {r[3] for r in d["items"]} if ip}
                 return self.reply(d)
@@ -719,6 +812,9 @@ class BoundedServer(http.server.ThreadingHTTPServer):
 
 
 def run():
+    if env.get("VG_AUTO_BACKUP") == "1":
+        import archive_db
+        start(lambda: archive_db.periodic(note))
     if env.get("VG_SITES"):
         import checks
         start(lambda: checks.websites(env["VG_SITES"], note))

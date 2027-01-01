@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 import urllib.request as req
 from datetime import datetime, timedelta, timezone
 
-VERSION = "3.2.0"
+VERSION = "3.3.0"
 BATCH_LIMIT = 32
 MAX_BODY = 32768
 env = os.environ
@@ -51,6 +51,10 @@ def init():
     CREATE INDEX IF NOT EXISTS by_node ON alerts(n,t);
     CREATE INDEX IF NOT EXISTS by_kind ON alerts(k,t);
     CREATE INDEX IF NOT EXISTS node_kind_time ON alerts(n,k,t);
+    CREATE TABLE IF NOT EXISTS geo_cache(ip TEXT PRIMARY KEY,cc TEXT,asn TEXT) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS cache_country ON geo_cache(cc,ip);
+    CREATE TABLE IF NOT EXISTS signals(id TEXT PRIMARY KEY,detail TEXT);
+    CREATE TABLE IF NOT EXISTS seen_source(n TEXT,feature TEXT,value TEXT,last INTEGER,PRIMARY KEY(n,feature,value));
     CREATE TABLE IF NOT EXISTS login_country(n TEXT,cc TEXT,last INTEGER,PRIMARY KEY(n,cc));
     CREATE TABLE IF NOT EXISTS versions(n TEXT PRIMARY KEY,v TEXT);
     CREATE TABLE IF NOT EXISTS agents(name TEXT PRIMARY KEY,description TEXT,hash TEXT UNIQUE);
@@ -79,9 +83,24 @@ def init():
     CREATE TABLE IF NOT EXISTS cooldown(k TEXT PRIMARY KEY,t INTEGER);
     """)
 
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if "priority" not in {r[1] for r in db.execute("pragma table_info(queue)")}:
+            db.execute("alter table queue add column priority integer not null default 1")
+            for ident, raw in db.execute("select id,body from queue").fetchall():
+                try:
+                    data = json.loads(raw)
+                    if isinstance(data, dict):
+                        db.execute("update queue set priority=? where id=?", (priority(data), ident))
+                except (TypeError, ValueError, RecursionError):
+                    pass
+        db.execute("create index if not exists dispatch on queue(priority desc,id)")
+        db.execute("create index if not exists overflow on queue(priority,id)")
+
 
 lock = threading.RLock()
 wake = threading.Event()
+urgent_wake = threading.Event()
 
 
 def start(fn):
@@ -104,14 +123,28 @@ def put(k, v):
     db.execute("insert or replace into kv values(?,?)", (k, v))
 
 
+def priority(data):
+    kind = data.get("k")
+    if kind in ("login", "file", "system", "container") or data.get("urgent") or (
+        data.get("chat") and "SSH ngoài danh sách tin cậy" in str(data.get("text",""))):
+        return 2
+    if kind in ("scan", "ban") or data.get("noise"):
+        return 0
+    return 1
+
+
 def queue(data):
-    db.execute("insert into queue(body) values(?)", (json.dumps(data, separators=(",", ":")),))
-    removed = db.execute(
-        "delete from queue where id<=(select max(id)-5000 from queue)"
-    ).rowcount
+    db.execute("insert into queue(body,priority) values(?,?)",
+               (json.dumps(data, separators=(",", ":")), priority(data)))
+    removed = 0
+    if db.execute("select count(*) from queue").fetchone()[0] > 5000:
+        removed = db.execute("delete from queue where id=(select id from queue "
+                             "order by priority,id limit 1)").rowcount
     if removed:
         put("dropped", str(int(get("dropped", "0")) + removed))
     wake.set()
+    if priority(data) == 2:
+        urgent_wake.set()
 
 
 def describe_error(exc):
@@ -142,7 +175,7 @@ def next_delivery(validate=False):
         with lock, db:
             for _ in range(64):
                 row = db.execute(
-                    "select id,body from queue order by id limit 1"
+                    "select id,body from queue order by priority desc,id limit 1"
                 ).fetchone()
                 if not row:
                     wake.clear()
@@ -174,7 +207,7 @@ def next_delivery(validate=False):
 def valid_alert(e):
     return (
         isinstance(e, dict)
-        and e.get("k") in ("login", "scan", "ban", "file", "health", "docker", "resource", "normal")
+        and e.get("k") in ("system", "container", "login", "scan", "ban", "file", "health", "docker", "resource", "normal")
         and type(e.get("t")) is int
         and all(isinstance(e.get(k), str) and len(e[k]) <= 260
                 for k in ("id", "ip", "info"))
@@ -196,7 +229,7 @@ def pending_batch(first):
             data = json.loads(body)
         except (ValueError, TypeError, RecursionError):
             break
-        if not valid_alert(data) or data.get("n") != NODE:
+        if not valid_alert(data) or data.get("n") != NODE or priority(data) != priority(first[1]):
             break
         size += 1 + len(json.dumps(data, separators=(",", ":")))
         if size > MAX_BODY:
@@ -270,7 +303,14 @@ def sendloop(deliver, batch=None):
             print("Delivery failed", reason, "retry in", delay, flush=True)
             with lock, db:
                 put("failure", stamp(time.time()) + " · " + reason)
-            time.sleep(delay)
+            if priority(item[1]) < 2:
+                with lock:
+                    urgent_wake.clear()
+                    pending = db.execute("select 1 from queue where priority=2 limit 1").fetchone()
+                if not pending:
+                    urgent_wake.wait(delay)
+            else:
+                time.sleep(delay)
             delay = min(1800, delay * 2)
             continue
         delay = 5
@@ -302,12 +342,25 @@ def post(url, data, headers=None):
         return response.read(1048576)
 
 
+def retention():
+    try:
+        return min(30, max(1, int(env.get("VG_RETENTION_DAYS") or 30))) * 86400
+    except ValueError:
+        return 2592000
+
+
 def clean():
     now = int(time.time())
     if now - int(get("clean", "0")) > 3600:
-        db.execute("delete from alerts where t<?", (now - 2592000,))
+        db.execute("delete from alerts where t<?", (now - retention(),))
+        db.execute("delete from signals where id not in (select id from alerts)")
+        db.execute("delete from seen_source where last<?", (now-2592000,))
+        db.execute("delete from login_country where last<?", (now-2592000,))
+        if db.execute("select 1 from geo_cache limit 1").fetchone():
+            db.execute("delete from geo_cache where ip not in (select ip from alerts)")
         db.execute("delete from fail where t<?", (now - 21600,))
-        db.execute("delete from cooldown where t<?", (now - 86400,))
+        db.execute("delete from cooldown where t<? and (k not like 'container:%' or t<?)",
+                   (now - 86400,now - 2592000))
         db.execute("delete from reviewed where id not in (select id from alerts)")
         db.execute("delete from local_log where t<?", (now - 2592000,))
         put("clean", str(now))
